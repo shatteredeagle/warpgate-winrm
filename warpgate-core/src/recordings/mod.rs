@@ -211,6 +211,17 @@ impl SessionRecordings {
         Ok(Parameters::Entity::get(&self.db).await?.recordings_enable)
     }
 
+    /// Whether the global `record_winrm_bodies` parameter is on: WinRM
+    /// request/response bodies and PowerShell terminal text are only kept in
+    /// recordings while it is. Read on every call, so a change applies to
+    /// sessions already running. Defaults to on when the parameter cannot be
+    /// read (the same as the other `record_*` switches).
+    pub async fn record_winrm_bodies(&self) -> bool {
+        Parameters::Entity::get(&self.db)
+            .await
+            .map_or(true, |p| p.record_winrm_bodies)
+    }
+
     /// `None` when recording is disabled.
     pub async fn start<T, M>(&self, id: &TargetSessionId, metadata: M) -> Result<Option<T>>
     where

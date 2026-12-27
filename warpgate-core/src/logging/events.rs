@@ -10,6 +10,7 @@ use warpgate_common::helpers::logging::format_related_ids;
 use warpgate_common::{RoleId, RowId, TargetId, UserId, UserSessionId};
 use warpgate_resources::ResourceKind;
 
+use super::winrm_events::WinRmAuditEvent;
 use crate::resources::audit::{ChangedBy, ResourceChange, RowKind, Subject};
 
 /// What happened to a session's request for an administrator's approval
@@ -32,6 +33,8 @@ pub enum CredentialChange {
 pub enum CredentialChangedVia {
     Admin,
     SelfService,
+    /// Stored by the WinRM Kerberos login (`auto_map_username`), not by a person
+    AutoMap,
 }
 
 impl Display for CredentialChangedVia {
@@ -39,6 +42,7 @@ impl Display for CredentialChangedVia {
         match self {
             Self::Admin => write!(f, "admin"),
             Self::SelfService => write!(f, "self-service"),
+            Self::AutoMap => write!(f, "auto-map"),
         }
     }
 }
@@ -59,6 +63,8 @@ pub struct KubernetesAuditSubject {
 
 #[derive(Clone)]
 pub enum AuditEvent {
+    /// An event of the WinRM protocol.
+    WinRm(WinRmAuditEvent),
     CredentialChanged {
         change: CredentialChange,
         credential_type: String,
@@ -360,6 +366,7 @@ fn rfc3339(time: OffsetDateTime) -> String {
 impl AuditEvent {
     pub fn emit(&self) {
         match self {
+            Self::WinRm(event) => event.emit(),
             Self::CredentialChanged {
                 change,
                 credential_type,
