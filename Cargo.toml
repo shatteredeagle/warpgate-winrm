@@ -33,6 +33,7 @@ members = [
     "warpgate-web-ssh",
     "warpgate-winrm-soap",
     "warpgate-winrm-seal",
+    "warpgate-winrm-gss",
     "warpgate-kdc-client",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
@@ -211,13 +212,17 @@ url = { version = "2.4", default-features = false }
 zune-jpeg = "0.5"
 base64 = { version = "0.23", default-features = false }
 quick-xml = { version = "0.41", default-features = false }
+secrecy = "0.10"
 # The WinRM Kerberos acceptor relies on sspi behaviours that are not part of its
 # documented contract (see the canary tests in warpgate-winrm-gss), so the version is exact.
 sspi = { version = "=0.24.0", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [profile.dev]
 debug = "line-tables-only"
 
+# warpgate-winrm-gss wraps the sspi token parsing in `catch_unwind`, which only
+# works with the default `panic = "unwind"`: do not set `panic = "abort"` here.
 [profile.release]
 lto = "thin"
 strip = "debuginfo"

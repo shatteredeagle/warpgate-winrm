@@ -1,0 +1,30 @@
+[package]
+name = "warpgate-winrm-gss"
+version = "0.32.0"
+description = "Kerberos/SPNEGO acceptor (sspi) for WinRM: MIT keytab parser, replay cache, seal/unseal"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[[example]]
+name = "mint_pac_token"
+required-features = ["test-util"]
+
+[dependencies]
+base64 = { workspace = true, features = ["std"] }
+md-5 = "0.11"
+picky-asn1 = "0.10"
+picky-asn1-der = "0.5"
+picky-asn1-x509 = { version = "0.16", default-features = false }
+picky-krb = "0.13"
+secrecy.workspace = true
+sha2.workspace = true
+sspi.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["std"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[features]
+# Builders of tickets and PACs for tests and the `mint_pac_token` example
+test-util = []

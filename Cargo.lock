@@ -11284,6 +11284,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-winrm-gss"
+version = "0.32.0"
+dependencies = [
+ "base64 0.23.1",
+ "md-5 0.11.0",
+ "picky-asn1",
+ "picky-asn1-der",
+ "picky-asn1-x509",
+ "picky-krb",
+ "secrecy",
+ "sha2 0.11.3",
+ "sspi",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "warpgate-winrm-seal"
 version = "0.32.0"
 dependencies = [
