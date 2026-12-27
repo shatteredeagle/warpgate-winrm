@@ -521,6 +521,26 @@ impl ConfigProvider for DatabaseConfigProvider {
         users
     }
 
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError> {
+        entities::User::Entity::find()
+            .filter(
+                Expr::expr(Func::lower(Expr::col(entities::User::Column::Username)))
+                    .eq(username.to_lowercase()),
+            )
+            .one(&self.db)
+            .await?
+            .map(TryInto::try_into)
+            .transpose()
+    }
+
+    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, WarpgateError> {
+        entities::User::Entity::find_by_id(id)
+            .one(&self.db)
+            .await?
+            .map(TryInto::try_into)
+            .transpose()
+    }
+
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError> {
         let db = &self.db;
 
@@ -1468,6 +1488,37 @@ mod tests {
             identity_digest(for_alice),
             identity_digest(for_bob),
             "the same key in two rows is two credentials",
+        );
+    }
+
+    #[tokio::test]
+    async fn user_lookups_find_by_name_ignoring_case_and_by_id() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        let alice = user_named(&db, "Alice").await;
+        user_named(&db, "bob").await;
+
+        let provider = DatabaseConfigProvider::without_policy(&db);
+        for name in ["Alice", "alice", "ALICE"] {
+            let found = provider.get_user_by_username(name).await.unwrap();
+            assert_eq!(found.map(|user| user.id), Some(alice), "{name}");
+        }
+        assert!(
+            provider
+                .get_user_by_username("carol")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let found = provider.get_user_by_id(alice).await.unwrap().unwrap();
+        assert_eq!(found.username, "Alice");
+        assert!(
+            provider
+                .get_user_by_id(UserId(Uuid::new_v4()))
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 
