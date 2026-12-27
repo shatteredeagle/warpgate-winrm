@@ -36,6 +36,7 @@ members = [
     "warpgate-winrm-seal",
     "warpgate-winrm-gss",
     "warpgate-kdc-client",
+    "warpgate-winrm-psrp",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md
