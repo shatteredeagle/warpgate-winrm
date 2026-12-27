@@ -31,6 +31,7 @@ members = [
     "warpgate-web-clients-common",
     "warpgate-web-desktop",
     "warpgate-web-ssh",
+    "warpgate-winrm-soap",
     "warpgate-kdc-client",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
@@ -205,6 +206,8 @@ reqwest-websocket = { version = "0.6.0", default-features = false }
 time = { version = "0.3", default-features = false }
 url = { version = "2.4", default-features = false }
 zune-jpeg = "0.5"
+base64 = { version = "0.23", default-features = false }
+quick-xml = { version = "0.41", default-features = false }
 # The WinRM Kerberos acceptor relies on sspi behaviours that are not part of its
 # documented contract (see the canary tests in warpgate-winrm-gss), so the version is exact.
 sspi = { version = "=0.24.0", default-features = false }
