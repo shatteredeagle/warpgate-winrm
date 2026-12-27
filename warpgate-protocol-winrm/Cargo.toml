@@ -1,0 +1,68 @@
+[package]
+name = "warpgate-protocol-winrm"
+version = "0.32.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+base64 = { workspace = true, features = ["std"] }
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+percent-encoding = { version = "2.1", default-features = false, features = ["alloc"] }
+regex = { workspace = true, features = ["std", "unicode-perl", "unicode-case", "perf"] }
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sea-orm.workspace = true
+secrecy.workspace = true
+serde = { version = "1.0", features = ["derive"], default-features = false }
+serde_json.workspace = true
+sha2.workspace = true
+sspi.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["std", "serde-well-known"] }
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+warpgate-common = { path = "../warpgate-common", default-features = false }
+warpgate-core = { path = "../warpgate-core", default-features = false }
+warpgate-db-entities = { path = "../warpgate-db-entities", default-features = false }
+warpgate-kdc-client = { path = "../warpgate-kdc-client" }
+warpgate-tls = { path = "../warpgate-tls", default-features = false }
+warpgate-winrm-gss = { path = "../warpgate-winrm-gss" }
+warpgate-winrm-psrp = { path = "../warpgate-winrm-psrp" }
+warpgate-winrm-seal = { path = "../warpgate-winrm-seal" }
+warpgate-winrm-soap = { path = "../warpgate-winrm-soap" }
+x509-parser = { workspace = true }
+zeroize.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+rcgen.workspace = true
+sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "process", "time", "net", "io-util", "test-util"] }
+warpgate-db-migrations = { path = "../warpgate-db-migrations", default-features = false, features = ["sqlite"] }
+# the integration tests use the in-memory shell state
+warpgate-protocol-winrm = { path = ".", features = ["test-support"] }
+warpgate-winrm-seal = { path = "../warpgate-winrm-seal", features = ["test-util"] }
+
+[features]
+# The in-memory shell state, for tests that need one without a database
+test-support = []
+# Entry points for the fuzz targets (`fuzz/`): the relay and the sealed framing run on stand-ins
+fuzzing = ["warpgate-winrm-seal/test-util"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["user"] }

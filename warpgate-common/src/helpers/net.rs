@@ -200,7 +200,7 @@ impl Drop for UnauthenticatedSlot {
 
 /// An IPv6 /56 counts as one source. A site usually gets a /56, which
 /// contains 256 /64s
-fn source_of(ip: IpAddr) -> IpAddr {
+pub fn source_of(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & (u128::MAX << 72))),
         ip @ IpAddr::V4(_) => ip,
