@@ -5,6 +5,9 @@
           } & ExistingPasswordCredential)
         | ({ kind: typeof CredentialKind.Sso } & ExistingSsoCredential)
         | ({
+              kind: typeof CredentialKind.KerberosPrincipal
+          } & ExistingKerberosCredential)
+        | ({
               kind: typeof CredentialKind.PublicKey
           } & ExistingPublicKeyCredential)
         | ({
@@ -20,12 +23,14 @@
         faKey,
         faKeyboard,
         faMobileScreen,
+        faTicket,
     } from '@fortawesome/free-solid-svg-icons'
     import { Button, Tooltip } from '@sveltestrap/sveltestrap'
     import {
         api,
         CredentialKind,
         type ExistingCertificateCredential,
+        type ExistingKerberosCredential,
         type ExistingOtpCredential,
         type ExistingPasswordCredential,
         type ExistingPublicKeyCredential,
@@ -46,6 +51,7 @@
     import CertificateCredentialModal from '../../CertificateCredentialModal.svelte'
     import CreateOtpModal from '../../CreateOtpModal.svelte'
     import CreatePasswordModal from '../../CreatePasswordModal.svelte'
+    import KerberosCredentialModal from '../../KerberosCredentialModal.svelte'
     import PublicKeyCredentialModal from '../../PublicKeyCredentialModal.svelte'
     import SsoCredentialModal from '../../SsoCredentialModal.svelte'
     import AuthPolicyEditor from './AuthPolicyEditor.svelte'
@@ -71,6 +77,9 @@
     let editingSsoCredential = $state(false)
     let editingSsoCredentialInstance: ExistingSsoCredential | null =
         $state(null)
+    let editingKerberosCredential = $state(false)
+    let editingKerberosCredentialInstance: ExistingKerberosCredential | null =
+        $state(null)
     let editingPublicKeyCredential = $state(false)
     let editingPublicKeyCredentialInstance: ExistingPublicKeyCredential | null =
         $state(null)
@@ -82,6 +91,7 @@
         await Promise.all([
             loadPasswords(),
             loadSso(),
+            loadKerberos(),
             loadPublicKeys(),
             loadCertificates(),
             loadOtp(),
@@ -106,6 +116,15 @@
         credentials.push(
             ...(await api.getSsoCredentials({ userId })).map(c => ({
                 kind: CredentialKind.Sso,
+                ...c,
+            })),
+        )
+    }
+
+    async function loadKerberos() {
+        credentials.push(
+            ...(await api.getKerberosCredentials({ userId })).map(c => ({
+                kind: CredentialKind.KerberosPrincipal,
                 ...c,
             })),
         )
@@ -159,6 +178,12 @@
         }
         if (credential.kind === CredentialKind.Sso) {
             await api.deleteSsoCredential({
+                id: credential.id,
+                userId,
+            })
+        }
+        if (credential.kind === CredentialKind.KerberosPrincipal) {
+            await api.deleteKerberosCredential({
                 id: credential.id,
                 userId,
             })
@@ -264,6 +289,41 @@
         editingSsoCredentialInstance = null
     }
 
+    async function saveKerberosCredential(
+        principal: string,
+        boundSid: string,
+        bindOnNextLogin: boolean,
+    ) {
+        const newKerberosCredential = {
+            principal,
+            // an empty value removes an existing binding on update; omitting the field would keep it
+            boundSid,
+            bindOnNextLogin: !boundSid && bindOnNextLogin,
+        }
+        if (editingKerberosCredentialInstance) {
+            const updated = await api.updateKerberosCredential({
+                userId,
+                id: editingKerberosCredentialInstance.id,
+                updateKerberosCredential: newKerberosCredential,
+            })
+            editingKerberosCredentialInstance.principal = updated.principal
+            editingKerberosCredentialInstance.boundSid = updated.boundSid
+            editingKerberosCredentialInstance.bindOnNextLogin =
+                updated.bindOnNextLogin
+        } else {
+            const credential = await api.createKerberosCredential({
+                userId,
+                newKerberosCredential,
+            })
+            credentials.push({
+                kind: CredentialKind.KerberosPrincipal,
+                ...credential,
+            })
+        }
+        editingKerberosCredential = false
+        editingKerberosCredentialInstance = null
+    }
+
     async function savePublicKeyCredential(
         label: string,
         opensshPublicKey: string,
@@ -367,6 +427,16 @@
         >
             Add SSO
         </Button>
+        <Button
+            size="sm"
+            color="link"
+            on:click={() => {
+                editingKerberosCredentialInstance = null
+                editingKerberosCredential = true
+            }}
+        >
+            Add Kerberos principal
+        </Button>
     {/if}
 </div>
 
@@ -436,8 +506,28 @@
                     </span>
                 {/if}
 
+                {#if credential.kind === CredentialKind.KerberosPrincipal}
+                    <Fa fw icon={faTicket} />
+                    <span class="label">Kerberos principal</span>
+                    <span class="text-muted me-auto"
+                        >{credential.principal}
+                        {#if credential.boundSid}
+                            <span class="ms-2" title="Bound to this account SID"
+                                >({credential.boundSid})</span
+                            >
+                        {:else if credential.bindOnNextLogin}
+                            <span class="ms-2"
+                                >(binds to the SID of the next login)</span
+                            >
+                        {:else}
+                            <span class="ms-2">(not bound to an SID)</span>
+                        {/if}</span
+                    >
+                {/if}
+
                 {#if credential.kind === CredentialKind.PublicKey ||
-                    credential.kind === CredentialKind.Sso}
+                    credential.kind === CredentialKind.Sso ||
+                    credential.kind === CredentialKind.KerberosPrincipal}
                     <Button
                         class="px-0"
                         color="link"
@@ -445,6 +535,13 @@
                             CredentialKind.PublicKey &&
                             (ldapLinked || !$adminPermissions.usersEdit)}
                         onclick={e => {
+                            if (
+                                credential.kind ===
+                                CredentialKind.KerberosPrincipal
+                            ) {
+                                editingKerberosCredentialInstance = credential
+                                editingKerberosCredential = true
+                            }
                             if (credential.kind === CredentialKind.Sso) {
                                 editingSsoCredentialInstance = credential
                                 editingSsoCredential = true
@@ -506,6 +603,14 @@
         bind:isOpen={editingSsoCredential}
         instance={editingSsoCredentialInstance}
         save={saveSsoCredential}
+    />
+{/if}
+
+{#if editingKerberosCredential}
+    <KerberosCredentialModal
+        bind:isOpen={editingKerberosCredential}
+        instance={editingKerberosCredentialInstance}
+        save={saveKerberosCredential}
     />
 {/if}
 

@@ -45,6 +45,11 @@
                 'Expose a TCP port through SSH port forwarding and SOCKS',
             experimental: true,
         },
+        {
+            value: TargetKind.WinRm,
+            description:
+                'Expose Windows Remote Management (WinRM) for PowerShell remoting, WinRS and Ansible',
+        },
     ]
 </script>
 

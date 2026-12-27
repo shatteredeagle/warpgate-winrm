@@ -374,6 +374,31 @@
                 {/each}
             </div>
         {/if}
+
+        {#if creds.kerberos.length > 0}
+            <div class="d-flex align-items-center mt-4 mb-2">
+                <h4 class="m-0">Kerberos</h4>
+            </div>
+
+            <div class="list-group list-group-flush mb-3">
+                {#each creds.kerberos as credential (credential.id)}
+                    <div class="list-group-item credential">
+                        <Fa fw icon={faIdBadge} />
+                        <span class="label ms-3">
+                            {credential.principal}
+                            {#if credential.sidBound}
+                                <span class="text-muted"
+                                    >(bound to account)</span
+                                >
+                            {/if}
+                        </span>
+                    </div>
+                {/each}
+            </div>
+            <p class="text-muted small">
+                Kerberos principals are managed by an administrator.
+            </p>
+        {/if}
     {/if}
 </Loadable>
 

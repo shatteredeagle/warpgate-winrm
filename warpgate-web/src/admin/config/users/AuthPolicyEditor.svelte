@@ -41,6 +41,7 @@
         { id: 'vnc', name: 'VNC' },
         { id: 'rdp', name: 'RDP' },
         { id: 'socks', name: 'SOCKS' },
+        { id: 'winrm', name: 'WinRM' },
     ]
 
     const possibleCredentialsByProtocol = $derived(
@@ -62,6 +63,7 @@
         { kind: CredentialKind.Certificate, label: 'Certificate' },
         { kind: CredentialKind.Totp, label: 'OTP' },
         { kind: CredentialKind.Sso, label: 'SSO' },
+        { kind: CredentialKind.KerberosPrincipal, label: 'Kerberos' },
         { kind: CredentialKind.WebUserApproval, label: 'In-browser approval' },
     ]
 
@@ -88,6 +90,12 @@
             [
                 [CredentialKind.WebUserApproval, true],
                 'The client is shown a link to approve the login in the browser, and is held on a waiting screen until confirmed.',
+            ],
+        ]),
+        winrm: new Map([
+            [
+                [CredentialKind.WebUserApproval, true],
+                'The client is held until the login is approved in the browser. Users will need to log in to the Warpgate UI to see the approval prompt.',
             ],
         ]),
         kubernetes: new Map([
