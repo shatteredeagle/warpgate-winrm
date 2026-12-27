@@ -29,6 +29,8 @@ from deepmerge import always_merger
 from .util import _wait_timeout, alloc_port, port_owners, wait_port
 from .test_http_common import echo_server_port  # noqa
 
+pytest_plugins = ["tests.winrm_conftest"]
+
 
 cargo_root = Path(os.getcwd()).parent
 enable_coverage = os.getenv("ENABLE_COVERAGE", "0") == "1"
@@ -210,6 +212,9 @@ class WarpgateProcess:
     vnc_port: int
     rdp_port: int
     socks_port: int
+    # The WinRM listener, only enabled when start_wg is asked for it
+    # (`winrm=True` or WARPGATE_TEST_WINRM=1) since older binaries reject the key.
+    winrm_port: int = 0
     # Everything the gateway wrote, for asserting on its log; unset when the
     # caller redirected its output elsewhere.
     log_path: Optional[Path] = None
@@ -990,6 +995,7 @@ class ProcessManager:
         database_url=None,
         env=None,
         import_host_keys=True,
+        winrm=None,
     ) -> WarpgateProcess:
         args = args or ["run", "--enable-admin-token"]
 
@@ -1005,6 +1011,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            winrm_port = alloc_port()
             socks_port = alloc_port()
 
             config = yaml.safe_load(share_with.config_path.open())
@@ -1016,6 +1023,7 @@ class ProcessManager:
                 ("kubernetes", kubernetes_port),
                 ("vnc", vnc_port),
                 ("rdp", rdp_port),
+                ("winrm", winrm_port),
             ]:
                 if isinstance(config.get(section), dict):
                     config[section]["listen"] = f"0.0.0.0:{port}"
@@ -1043,6 +1051,7 @@ class ProcessManager:
             kubernetes_port = alloc_port()
             vnc_port = alloc_port()
             rdp_port = alloc_port()
+            winrm_port = alloc_port()
             socks_port = alloc_port()
 
             data_dir = self.ctx.tmpdir / f"wg-data-{uuid.uuid4()}"
@@ -1146,6 +1155,17 @@ class ProcessManager:
                 "enable": True,
                 "listen": f"127.0.0.1:{socks_port}",
             }
+            if winrm is None:
+                winrm = os.getenv("WARPGATE_TEST_WINRM", "0") == "1"
+            if winrm:
+                # Likewise no --winrm-port; the WinRM listener terminates TLS
+                # itself (WS-Man over HTTPS), so hand it the same cert/key.
+                config["winrm"] = {
+                    "enable": True,
+                    "listen": f"0.0.0.0:{winrm_port}",
+                    "certificate": "tls.certificate.pem",
+                    "key": "tls.key.pem",
+                }
             if config_patch:
                 always_merger.merge(config, config_patch)
             with config_path.open("w") as f:
@@ -1176,6 +1196,7 @@ class ProcessManager:
             kubernetes_port,
             vnc_port,
             rdp_port,
+            winrm_port,
             socks_port,
         ):
             port_owners[port] = p
@@ -1189,6 +1210,7 @@ class ProcessManager:
             kubernetes_port=kubernetes_port,
             vnc_port=vnc_port,
             rdp_port=rdp_port,
+            winrm_port=winrm_port,
             socks_port=socks_port,
             log_path=log_path,
         )
