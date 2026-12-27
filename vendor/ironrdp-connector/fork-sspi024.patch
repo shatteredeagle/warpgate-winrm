@@ -1,0 +1,82 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -64,13 +64,13 @@
+ version = "0.10"
+ 
+ [dependencies.picky]
+-version = "=7.0.0-rc.26"
++version = "=7.0.0-rc.31"
+ 
+ [dependencies.picky-asn1-der]
+ version = "0.5"
+ 
+ [dependencies.picky-asn1-x509]
+-version = "0.15"
++version = "0.16"
+ 
+ [dependencies.rand]
+ version = "0.9"
+@@ -80,7 +80,7 @@
+ version = "1"
+ 
+ [dependencies.sspi]
+-version = "0.23"
++version = "0.24"
+ features = ["scard"]
+ 
+ [dependencies.tracing]
+diff -ruN a/src/credssp.rs b/src/credssp.rs
+--- a/src/credssp.rs
++++ b/src/credssp.rs
+@@ -4,7 +4,7 @@
+ use picky_asn1_x509::{Certificate, ExtensionView, GeneralName, oids};
+ use sspi::credssp::{self, ClientState, CredSspClient};
+ use sspi::generator::{Generator, NetworkRequest};
+-use sspi::{Secret, Username};
++use sspi::Username;
+ use tracing::debug;
+ 
+ use crate::{
+@@ -32,10 +32,7 @@
+ 
+ impl From<KerberosConfig> for sspi::KerberosConfig {
+     fn from(val: KerberosConfig) -> Self {
+-        sspi::KerberosConfig {
+-            kdc_url: val.kdc_proxy_url,
+-            client_computer_name: val.hostname,
+-        }
++        sspi::KerberosConfig::new(sspi::KdcResolution::KdcUrl(val.kdc_proxy_url), val.hostname)
+     }
+ }
+ 
+@@ -142,6 +139,7 @@
+                             .or_else(|| extract_user_name(&cert))
+                             .unwrap_or_default(),
+                         certificate: cert,
++                        ca_cert: None,
+                         reader_name: config.reader_name.clone(),
+                         card_name: None,
+                         container_name: Some(config.container_name.clone()),
+@@ -149,7 +147,7 @@
+                         pin: pin.as_bytes().to_vec().into(),
+                         private_key: Some(key.into()),
+                         scard_type: sspi::SmartCardType::Emulated {
+-                            scard_pin: Secret::new(pin.as_bytes().to_vec()),
++                            scard_pin: pin.as_bytes().to_vec().into(),
+                         },
+                     };
+                     sspi::Credentials::SmartCard(Box::new(identity))
+@@ -168,11 +166,7 @@
+             Some(ref krb_config) => {
+                 let credssp_config = Box::new(Into::<sspi::KerberosConfig>::into(krb_config.clone()));
+                 debug!(?credssp_config);
+-                credssp::ClientMode::Negotiate(sspi::NegotiateConfig {
+-                    protocol_config: credssp_config,
+-                    package_list: None,
+-                    client_computer_name: server_name,
+-                })
++                credssp::ClientMode::Negotiate(sspi::NegotiateConfig::new(credssp_config, None, server_name))
+             }
+             None => credssp::ClientMode::Ntlm(sspi::ntlm::NtlmConfig::default()),
+         };

@@ -40,6 +40,7 @@ members = [
 # credential-less CredSSP mode interactive-logon targets need; ironrdp-svc/-dvc bound client
 # channel message sizes. vnc-rs adds an end-of-update event
 exclude = [
+    "vendor/ironrdp-acceptor",
     "vendor/ironrdp-async",
     "vendor/ironrdp-connector",
     "vendor/ironrdp-dvc",
@@ -51,15 +52,13 @@ default-members = ["warpgate"]
 resolver = "2"
 
 [patch.crates-io]
+ironrdp-acceptor = { path = "vendor/ironrdp-acceptor" }
 ironrdp-async = { path = "vendor/ironrdp-async" }
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
 ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
 ironrdp-server = { path = "vendor/ironrdp-server" }
 ironrdp-svc = { path = "vendor/ironrdp-svc" }
-picky = { path = "vendor/picky" }
-sspi = { path = "vendor/sspi" }
 vnc-rs = { path = "vendor/vnc-rs" }
-winscard = { path = "vendor/winscard" }
 
 [workspace.dependencies]
 aes-gcm = { version = "0.11", default-features = false, features = [
@@ -206,6 +205,9 @@ reqwest-websocket = { version = "0.6.0", default-features = false }
 time = { version = "0.3", default-features = false }
 url = { version = "2.4", default-features = false }
 zune-jpeg = "0.5"
+# The WinRM Kerberos acceptor relies on sspi behaviours that are not part of its
+# documented contract (see the canary tests in warpgate-winrm-gss), so the version is exact.
+sspi = { version = "=0.24.0", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"

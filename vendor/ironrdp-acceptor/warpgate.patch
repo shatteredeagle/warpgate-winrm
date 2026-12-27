@@ -1,0 +1,49 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -54,6 +54,9 @@
+ [dependencies.ironrdp-connector]
+ version = "0.12"
+ 
++[dependencies.secrecy]
++version = "0.10"
++
+ [dependencies.ironrdp-core]
+ version = "0.3"
+ features = ["alloc"]
+diff -ruN a/src/connection.rs b/src/connection.rs
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -19,6 +19,7 @@
+ use pdu::rdp::server_license::{LicensePdu, LicensingErrorMessage};
+ use pdu::{gcc, mcs, nego, rdp};
+ use rand::RngCore as _;
++use secrecy::ExposeSecret as _;
+ use tracing::{debug, warn};
+ 
+ use super::channel_connection::ChannelConnectionSequence;
+@@ -703,7 +704,7 @@
+         self.received_credentials = Some(ReceivedCredentials {
+             credentials: Credentials {
+                 username,
+-                password: identity.password.as_ref().clone(),
++                password: identity.password.expose_secret().to_owned(),
+                 domain,
+             },
+             origin: CredentialOrigin::CredSspDelegated,
+diff -ruN a/src/credssp.rs b/src/credssp.rs
+--- a/src/credssp.rs
++++ b/src/credssp.rs
+@@ -123,11 +123,7 @@
+         let credentials = CredentialsProxyImpl::new(creds);
+ 
+         let server_mode = if let Some(krb_config) = krb_config {
+-            ServerMode::Negotiate(NegotiateConfig {
+-                protocol_config: Box::new(krb_config),
+-                package_list: None,
+-                client_computer_name,
+-            })
++            ServerMode::Negotiate(NegotiateConfig::new(Box::new(krb_config), None, client_computer_name))
+         } else {
+             ServerMode::Ntlm(sspi::ntlm::NtlmConfig::new(client_computer_name))
+         };
