@@ -32,6 +32,7 @@ pub struct PortsInfo {
     kubernetes: Option<u16>,
     vnc: Option<u16>,
     rdp: Option<u16>,
+    winrm: Option<u16>,
     socks: Option<u16>,
 }
 
@@ -44,6 +45,7 @@ pub struct ExternalHostsInfo {
     kubernetes: Option<String>,
     vnc: Option<String>,
     rdp: Option<String>,
+    winrm: Option<String>,
     socks: Option<String>,
 }
 
@@ -308,6 +310,12 @@ impl Api {
                     .external_host
                     .clone()
                     .or_else(|| fallback_host.clone()),
+                winrm: config
+                    .store
+                    .winrm
+                    .external_host
+                    .clone()
+                    .or_else(|| fallback_host.clone()),
                 socks: config
                     .store
                     .socks
@@ -408,6 +416,11 @@ impl Api {
                     } else {
                         None
                     },
+                    winrm: if config.store.winrm.enable {
+                        Some(config.store.winrm.external_port())
+                    } else {
+                        None
+                    },
                     socks: config
                         .store
                         .socks
@@ -423,6 +436,7 @@ impl Api {
                     kubernetes: None,
                     vnc: None,
                     rdp: None,
+                    winrm: None,
                     socks: None,
                 }
             },

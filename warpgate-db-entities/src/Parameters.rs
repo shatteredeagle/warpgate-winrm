@@ -547,7 +547,7 @@ impl Model {
             // Protocols that can't prompt for an OTP
             (
                 MfaEnforcement::Require,
-                Protocol::MySql | Protocol::Postgres | Protocol::Kubernetes | Protocol::Socks,
+                Protocol::MySql | Protocol::Postgres | Protocol::Kubernetes | Protocol::WinRm | Protocol::Socks,
             ) => Some(CredentialKind::WebUserApproval),
         }
     }
@@ -802,6 +802,7 @@ mod tests {
             Protocol::MySql,
             Protocol::Postgres,
             Protocol::Kubernetes,
+            Protocol::WinRm,
             Protocol::Socks,
         ] {
             assert_eq!(

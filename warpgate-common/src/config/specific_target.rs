@@ -2,6 +2,7 @@ use super::target::{
     Target, TargetHTTPOptions, TargetKubernetesOptions, TargetMySqlOptions, TargetOptions,
     TargetPostgresOptions, TargetRdpOptions, TargetSSHOptions, TargetTcpOptions, TargetVncOptions,
 };
+use super::target_winrm::TargetWinRmOptions;
 use crate::{PostQuantumPolicy, WarpgateError};
 
 /// [`TargetOptions`] or the inner value of one of its variants
@@ -36,6 +37,7 @@ from_target_options!(Postgres, TargetPostgresOptions);
 from_target_options!(Vnc, TargetVncOptions);
 from_target_options!(Rdp, TargetRdpOptions);
 from_target_options!(Tcp, TargetTcpOptions);
+from_target_options!(WinRm, TargetWinRmOptions);
 
 /// A [`Target`], optionally narrowed down to a specific protocol/type
 #[derive(Debug, Clone)]

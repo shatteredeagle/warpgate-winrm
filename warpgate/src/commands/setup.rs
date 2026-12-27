@@ -17,7 +17,7 @@ use warpgate_common::version::{DOCKER_IMAGE, repository_file_url, warpgate_versi
 use warpgate_common::{
     GlobalParams, HttpConfig, KubernetesConfig, ListenEndpoint, MySqlConfig, PostgresConfig,
     RdpConfig, RoleId, Secret, SocksConfig, SshConfig, SshHostKeyVerificationMode, VncConfig,
-    WarpgateConfig, WarpgateConfigStore,
+    WarpgateConfig, WarpgateConfigStore, WinRmConfig,
 };
 use warpgate_core::consts::{BUILTIN_ADMIN_ROLE_NAME, BUILTIN_ADMIN_USERNAME};
 use warpgate_core::db::{connect_to_db_and_migrate, sqlite_url};
@@ -97,6 +97,7 @@ struct Answers {
     kubernetes: Listener,
     vnc: Listener,
     rdp: Listener,
+    winrm: Listener,
     socks: Listener,
     host_key_verification: SshHostKeyVerificationMode,
     record_sessions: bool,
@@ -123,6 +124,7 @@ impl Answers {
             kubernetes: listener(args.kubernetes_port, KubernetesConfig::default().listen),
             vnc: listener(args.vnc_port, VncConfig::default().listen),
             rdp: listener(args.rdp_port, RdpConfig::default().listen),
+            winrm: listener(args.winrm_port, WinRmConfig::default().listen),
             socks: listener(args.socks_port, SocksConfig::default().listen),
             host_key_verification: args.host_key_verification,
             record_sessions: args.record_sessions,
@@ -185,6 +187,7 @@ impl Answers {
 
         let vnc = prompt_listener(&theme, "VNC", VncConfig::default().listen, false)?;
         let rdp = prompt_listener(&theme, "RDP", RdpConfig::default().listen, false)?;
+        let winrm = prompt_listener(&theme, "WinRM", WinRmConfig::default().listen, false)?;
 
         let record_sessions = dialoguer::Confirm::with_theme(&theme)
             .default(true)
@@ -207,6 +210,7 @@ impl Answers {
             kubernetes,
             vnc,
             rdp,
+            winrm,
             socks: Listener {
                 enable: false,
                 listen: SocksConfig::default().listen,
@@ -249,6 +253,11 @@ impl Answers {
             (&self.vnc, &mut store.vnc.enable, &mut store.vnc.listen),
             (&self.rdp, &mut store.rdp.enable, &mut store.rdp.listen),
             (
+                &self.winrm,
+                &mut store.winrm.enable,
+                &mut store.winrm.listen,
+            ),
+            (
                 &self.socks,
                 &mut store.socks.enable,
                 &mut store.socks.listen,
@@ -278,6 +287,7 @@ impl Answers {
             (&mut store.kubernetes.certificate, &mut store.kubernetes.key),
             (&mut store.vnc.certificate, &mut store.vnc.key),
             (&mut store.rdp.certificate, &mut store.rdp.key),
+            (&mut store.winrm.certificate, &mut store.winrm.key),
         ] {
             *store_certificate = certificate.clone();
             *store_key = key.clone();

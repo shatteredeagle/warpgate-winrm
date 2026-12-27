@@ -6308,7 +6308,8 @@
           "Certificate",
           "Totp",
           "Sso",
-          "WebUserApproval"
+          "WebUserApproval",
+          "KerberosPrincipal"
         ]
       },
       "DatabaseTargetAuth": {
@@ -8081,7 +8082,8 @@
           "MySql",
           "Postgres",
           "Kubernetes",
-          "Rdp"
+          "Rdp",
+          "WinRm"
         ]
       },
       "PostgresProtocolVersion": {
@@ -8101,7 +8103,8 @@
           "Kubernetes",
           "Vnc",
           "Rdp",
-          "Socks"
+          "Socks",
+          "WinRm"
         ]
       },
       "Provider": {
@@ -9587,6 +9590,9 @@
           },
           {
             "$ref": "#/components/schemas/TargetOptions_TargetTcpOptions"
+          },
+          {
+            "$ref": "#/components/schemas/TargetOptions_TargetWinRmOptions"
           }
         ],
         "discriminator": {
@@ -9599,7 +9605,8 @@
             "Postgres": "#/components/schemas/TargetOptions_TargetPostgresOptions",
             "Vnc": "#/components/schemas/TargetOptions_TargetVncOptions",
             "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions",
-            "Tcp": "#/components/schemas/TargetOptions_TargetTcpOptions"
+            "Tcp": "#/components/schemas/TargetOptions_TargetTcpOptions",
+            "WinRm": "#/components/schemas/TargetOptions_TargetWinRmOptions"
           }
         }
       },
@@ -9776,6 +9783,28 @@
           },
           {
             "$ref": "#/components/schemas/TargetVncOptions"
+          }
+        ]
+      },
+      "TargetOptions_TargetWinRmOptions": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "WinRm"
+                ],
+                "example": "WinRm"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/TargetWinRmOptions"
           }
         ]
       },
@@ -10014,6 +10043,52 @@
           },
           "auth": {
             "$ref": "#/components/schemas/VncTargetAuth"
+          }
+        }
+      },
+      "TargetWinRmOptions": {
+        "type": "object",
+        "title": "TargetWinRmOptions",
+        "required": [
+          "host",
+          "port",
+          "tls",
+          "username",
+          "auth"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1.0
+          },
+          "tls": {
+            "description": "TLS toward the target's WinRM service (5986). Verification is\ncontrolled by `tls.verify`; WinRM hosts commonly use self-signed certificates.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Tls"
+              },
+              {
+                "description": "TLS toward the target's WinRM service (5986). Verification is\ncontrolled by `tls.verify`; WinRM hosts commonly use self-signed certificates."
+              }
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "allow_wmi": {
+            "type": "boolean",
+            "description": "Let WMI/CIM and other WS-Man requests that are not about shells\n(`.../wsman/1/wmi/root/cimv2/...`, `Get-CimInstance -ComputerName`,\n`wmic /node`) through to the target. Off by default: such requests can\nrun code (`Win32_Process.Create`) and read the whole machine, and\nWarpgate does not decode them. Each one that is let through is audited\n(`WinRmNonShellRequestAllowed1`). Listing or reading shells stays\nrefused either way.",
+            "default": false
+          },
+          "auth": {
+            "$ref": "#/components/schemas/WinRmTargetAuth"
           }
         }
       },
@@ -10541,6 +10616,12 @@
             }
           },
           "rdp": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialKind"
+            }
+          },
+          "winrm": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CredentialKind"

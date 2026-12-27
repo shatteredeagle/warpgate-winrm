@@ -19,6 +19,7 @@ use super::defaults::{
     _default_postgres_idle_timeout_str, _default_postgres_port, _default_rdp_port,
     _default_ssh_ca_mount, _default_ssh_port, _default_username, _default_vnc_port,
 };
+use super::target_winrm::TargetWinRmOptions;
 use crate::secrets::{MaybeSecretRef, SecretRef, StoredSecrets};
 use crate::{
     PostQuantumPolicy, PostQuantumTargetProtocol, ProviderId, Secret, SshClientKeyId, StoredSecret,
@@ -778,6 +779,8 @@ pub enum TargetOptions {
     Rdp(TargetRdpOptions),
     #[serde(rename = "tcp")]
     Tcp(TargetTcpOptions),
+    #[serde(rename = "winrm")]
+    WinRm(TargetWinRmOptions),
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
@@ -799,6 +802,8 @@ pub enum TargetKind {
     Rdp,
     #[sea_orm(string_value = "tcp")]
     Tcp,
+    #[sea_orm(string_value = "winrm")]
+    WinRm,
 }
 
 impl From<&TargetOptions> for TargetKind {
@@ -812,6 +817,7 @@ impl From<&TargetOptions> for TargetKind {
             TargetOptions::Vnc(_) => Self::Vnc,
             TargetOptions::Rdp(_) => Self::Rdp,
             TargetOptions::Tcp(_) => Self::Tcp,
+            TargetOptions::WinRm(_) => Self::WinRm,
         }
     }
 }
@@ -822,7 +828,8 @@ impl TargetOptions {
             Self::Http(TargetHTTPOptions { tls, .. })
             | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
             | Self::MySql(TargetMySqlOptions { tls, .. })
-            | Self::Postgres(TargetPostgresOptions { tls, .. }) => Some(tls),
+            | Self::Postgres(TargetPostgresOptions { tls, .. })
+            | Self::WinRm(TargetWinRmOptions { tls, .. }) => Some(tls),
             Self::Ssh(_) | Self::Rdp(_) | Self::Vnc(_) | Self::Tcp(_) => None,
         }
     }
@@ -842,7 +849,8 @@ impl TargetOptions {
             Self::Http(TargetHTTPOptions { tls, .. })
             | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
             | Self::MySql(TargetMySqlOptions { tls, .. })
-            | Self::Postgres(TargetPostgresOptions { tls, .. }) => {
+            | Self::Postgres(TargetPostgresOptions { tls, .. })
+            | Self::WinRm(TargetWinRmOptions { tls, .. }) => {
                 if required {
                     tls.crypto_level = TlsCryptoLevel::PostQuantumOnly;
                 }
@@ -880,6 +888,7 @@ impl TargetOptions {
             Self::MySql(_) => Some(PostQuantumTargetProtocol::MySql),
             Self::Postgres(_) => Some(PostQuantumTargetProtocol::Postgres),
             Self::Rdp(_) => Some(PostQuantumTargetProtocol::Rdp),
+            Self::WinRm(_) => Some(PostQuantumTargetProtocol::WinRm),
             // Do not support PQ
             Self::Vnc(_) | Self::Tcp(_) => None,
         }
@@ -1003,6 +1012,7 @@ impl TargetSecrets for TargetOptions {
             Self::Postgres(o) => o.secrets_mut(),
             Self::Vnc(o) => o.secrets_mut(),
             Self::Rdp(o) => o.secrets_mut(),
+            Self::WinRm(o) => o.secrets_mut(),
             Self::Tcp(_) => vec![],
         }
     }
@@ -1120,6 +1130,7 @@ mod tests {
             TargetOptions::Postgres(postgres),
             TargetOptions::Http(serde_json::from_str(r#"{"url":"http://x"}"#).unwrap()),
             TargetOptions::Kubernetes(serde_json::from_str("{}").unwrap()),
+            TargetOptions::WinRm(serde_json::from_str("{}").unwrap()),
         ];
         for options in cases {
             assert!(options.secret_references().is_empty());
@@ -1289,6 +1300,7 @@ mod tests {
             TargetKind::Vnc => options("vnc", json!({"host": "h"})),
             TargetKind::Rdp => options("rdp", json!({"host": "h"})),
             TargetKind::Tcp => options("tcp", json!({"host": "h", "port": 1})),
+            TargetKind::WinRm => options("winrm", json!({"host": "h"})),
         }
     }
 
@@ -1398,6 +1410,7 @@ mod tests {
             SshTargetPasswordAuth, TargetOptions, TargetSecrets, VncTargetAuth,
             VncTargetPasswordAuth,
         };
+        use crate::{TargetWinRmOptions, WinRmTargetAuth, WinRmTargetBasicAuth};
 
         fn sentinels(value: &serde_json::Value) -> usize {
             match value {
@@ -1421,6 +1434,8 @@ mod tests {
         vnc.auth = VncTargetAuth::Password(VncTargetPasswordAuth { password: secret() });
         let mut rdp: TargetRdpOptions = serde_json::from_str("{}").unwrap();
         rdp.auth = RdpTargetAuth::Password(RdpTargetPasswordAuth { password: secret() });
+        let mut winrm: TargetWinRmOptions = serde_json::from_str("{}").unwrap();
+        winrm.auth = WinRmTargetAuth::Basic(WinRmTargetBasicAuth { password: secret() });
         let mut k8s_token: TargetKubernetesOptions = serde_json::from_str("{}").unwrap();
         k8s_token.auth = KubernetesTargetAuth::Token(KubernetesTargetTokenAuth { token: secret() });
         let mut k8s_cert: TargetKubernetesOptions = serde_json::from_str("{}").unwrap();
@@ -1435,6 +1450,7 @@ mod tests {
             TargetOptions::Postgres(postgres),
             TargetOptions::Vnc(vnc),
             TargetOptions::Rdp(rdp),
+            TargetOptions::WinRm(winrm),
             TargetOptions::Kubernetes(k8s_token),
             TargetOptions::Kubernetes(k8s_cert),
             TargetOptions::Http(serde_json::from_str(r#"{"url":"http://t"}"#).unwrap()),

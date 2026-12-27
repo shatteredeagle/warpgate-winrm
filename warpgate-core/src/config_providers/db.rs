@@ -706,6 +706,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                 postgres,
                 vnc,
                 rdp,
+                winrm,
                 socks,
             } = req;
 
@@ -717,6 +718,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                 (Protocol::Postgres, postgres),
                 (Protocol::Vnc, vnc),
                 (Protocol::Rdp, rdp),
+                (Protocol::WinRm, winrm),
                 (Protocol::Socks, socks),
             ] {
                 if let Some(required) = required {

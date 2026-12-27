@@ -31,6 +31,14 @@ pub const fn _default_rdp_port() -> u16 {
     3389
 }
 
+pub const fn _default_winrm_port() -> u16 {
+    5986
+}
+
+pub const fn _default_winrm_ask_ttl_minutes() -> u32 {
+    240
+}
+
 #[inline]
 pub fn _default_username() -> String {
     "root".to_owned()
@@ -94,6 +102,11 @@ pub fn _default_rdp_listen() -> ListenEndpoint {
 }
 
 #[inline]
+pub fn _default_winrm_listen() -> ListenEndpoint {
+    ListenEndpoint::from(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 5986))
+}
+
+#[inline]
 pub const fn _default_retention() -> Duration {
     Duration::from_hours(168)
 }
@@ -101,6 +114,13 @@ pub const fn _default_retention() -> Duration {
 #[inline]
 pub const fn _default_audit_retention() -> Duration {
     Duration::from_hours(8760)
+}
+
+/// WinRM sessions carry long PowerShell work, so the default is far above the
+/// 30 minutes of the other protocols.
+#[inline]
+pub const fn _default_winrm_session_max_age() -> Duration {
+    Duration::from_hours(12)
 }
 
 #[inline]

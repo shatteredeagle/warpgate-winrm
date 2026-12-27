@@ -1,7 +1,9 @@
 mod defaults;
 mod specific_target;
 mod target;
+mod target_winrm;
 mod warnings;
+mod winrm;
 
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -20,10 +22,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use specific_target::*;
 pub use target::*;
+pub use target_winrm::*;
 use uuid::Uuid;
 pub use warnings::{clear_config_warnings, emit_config_warning, emit_runtime_warning, warnings};
 use warpgate_sso::SsoProviderConfig;
 use warpgate_tls::IntoTlsCertificateRelativePaths;
+pub use winrm::*;
 
 use crate::auth::CredentialKind;
 use crate::helpers::hash::hash_password;
@@ -39,6 +43,7 @@ pub enum UserAuthCredential {
     Certificate(UserCertificateCredential),
     Totp(UserTotpCredential),
     Sso(UserSsoCredential),
+    Kerberos(UserKerberosCredential),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Object)]
@@ -76,6 +81,13 @@ pub struct UserSsoCredential {
     pub subject: Option<String>,
 }
 
+/// A Kerberos principal (`user@REALM`) that may log in to WinRM targets with a
+/// ticket. Realm and user are compared case-insensitively.
+#[derive(Debug, Clone, PartialEq, Eq, Object)]
+pub struct UserKerberosCredential {
+    pub principal: String,
+}
+
 impl UserAuthCredential {
     pub const fn kind(&self) -> CredentialKind {
         match self {
@@ -84,6 +96,7 @@ impl UserAuthCredential {
             Self::Certificate(_) => CredentialKind::Certificate,
             Self::Totp(_) => CredentialKind::Totp,
             Self::Sso(_) => CredentialKind::Sso,
+            Self::Kerberos(_) => CredentialKind::KerberosPrincipal,
         }
     }
 }
@@ -110,6 +123,8 @@ pub struct UserRequireCredentialsPolicy {
     pub vnc: Option<Vec<CredentialKind>>,
     #[serde(skip_serializing_if = "credential_entry_is_unset")]
     pub rdp: Option<Vec<CredentialKind>>,
+    #[serde(skip_serializing_if = "credential_entry_is_unset")]
+    pub winrm: Option<Vec<CredentialKind>>,
     #[serde(skip_serializing_if = "credential_entry_is_unset")]
     pub socks: Option<Vec<CredentialKind>>,
 }
@@ -1056,6 +1071,9 @@ pub struct WarpgateConfigStore {
     pub rdp: RdpConfig,
 
     #[serde(default)]
+    pub winrm: WinRmConfig,
+
+    #[serde(default)]
     pub socks: SocksConfig,
 
     #[serde(default)]
@@ -1077,6 +1095,7 @@ impl Default for WarpgateConfigStore {
             vnc: <_>::default(),
             socks: <_>::default(),
             rdp: <_>::default(),
+            winrm: <_>::default(),
             log: <_>::default(),
         }
     }
@@ -1109,6 +1128,11 @@ impl WarpgateConfig {
                 .and_then(bare_host_name)
                 .unwrap_or(external_host),
         )
+    }
+
+    /// Errors that make the configuration unusable (as opposed to warnings)
+    pub fn check(&self) -> Result<(), String> {
+        self.store.winrm.validate()
     }
 
     pub fn validate(&self) {
@@ -1171,6 +1195,37 @@ mod tests {
         let config = config.as_object().unwrap();
 
         assert!(!config.contains_key("recordings"));
+    }
+
+    #[test]
+    fn a_keytab_path_and_a_keytab_secret_together_make_the_config_unusable() {
+        let config = |path: &str, secret: &str| {
+            let mut store = WarpgateConfigStore::default();
+            store.winrm.kerberos.keytab_path = path.to_owned();
+            store.winrm.kerberos.keytab_secret = secret.to_owned();
+            WarpgateConfig { store }.check()
+        };
+        assert!(config("", "").is_ok());
+        assert!(config("/etc/k.keytab", "").is_ok());
+        assert!(config("", "secret://bao/kv/winrm#keytab").is_ok());
+        let both = config("/etc/k.keytab", "secret://bao/kv/winrm#keytab").unwrap_err();
+        assert!(both.contains("exactly one"), "{both}");
+        assert!(
+            config("", "secret://nonsense")
+                .unwrap_err()
+                .contains("secret reference")
+        );
+    }
+
+    #[test]
+    fn a_pac_is_required_for_bound_credentials_unless_the_config_says_otherwise() {
+        assert!(super::WinRmKerberosConfig::default().require_pac);
+        let parsed: super::WinRmKerberosConfig = serde_json::from_str("{}").unwrap();
+        assert!(parsed.require_pac);
+        assert_eq!(parsed.keytab_secret, "");
+        let off: super::WinRmKerberosConfig =
+            serde_json::from_str(r#"{"require_pac": false}"#).unwrap();
+        assert!(!off.require_pac);
     }
 
     #[test]

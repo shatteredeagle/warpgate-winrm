@@ -95,6 +95,10 @@ async fn build_properties(db: &DatabaseConnection, normal: bool) -> Result<Map<S
             json!(round_up_to_10(count_targets(db, TargetKind::Rdp).await?)),
         );
         properties.insert(
+            "approximate_targets_winrm".into(),
+            json!(round_up_to_10(count_targets(db, TargetKind::WinRm).await?)),
+        );
+        properties.insert(
             "approximate_targets_vnc".into(),
             json!(round_up_to_10(count_targets(db, TargetKind::Vnc).await?)),
         );
