@@ -2,8 +2,8 @@ use poem::handler;
 use poem::http::StatusCode;
 use poem::web::{Data, Json};
 use warpgate_common_http::AuthenticatedRequestContext;
-use warpgate_core::cluster::ClusterNotification;
-use warpgate_core::{SessionsFilter, State};
+use warpgate_core::State;
+use warpgate_core::cluster::{CloseSessionsRequest, ClusterNotification};
 
 fn require_cluster_peer(ctx: &AuthenticatedRequestContext) -> poem::Result<()> {
     if !ctx.auth.is_cluster_peer() {
@@ -27,9 +27,9 @@ pub fn api_post_cluster_notification(
 #[handler]
 pub async fn api_post_cluster_close_sessions(
     ctx: Data<&AuthenticatedRequestContext>,
-    Json(scope): Json<SessionsFilter>,
+    Json(request): Json<CloseSessionsRequest>,
 ) -> poem::Result<()> {
     require_cluster_peer(&ctx)?;
-    State::close_local_sessions(&ctx.services().state, &scope).await;
+    State::close_local_sessions(&ctx.services().state, &request.scope, request.cause).await;
     Ok(())
 }

@@ -157,6 +157,11 @@ struct ParameterValues {
     pub max_api_token_duration_seconds: Option<i64>,
     pub record_scp: bool,
     pub record_desktop_keyboard_input: bool,
+    pub record_winrm_bodies: bool,
+    pub winrm_command_text: Parameters::WinRmCommandText,
+    pub winrm_auto_map_username: bool,
+    pub winrm_cleanup_shells_on_kill: bool,
+    pub winrm_cleanup_shells_on_expiry: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
     pub lp_ip_max_attempts: i32,
@@ -234,6 +239,11 @@ impl ParameterValues {
             max_api_token_duration_seconds: parameters.max_api_token_duration_seconds,
             record_scp: parameters.record_scp,
             record_desktop_keyboard_input: parameters.record_desktop_keyboard_input,
+            record_winrm_bodies: parameters.record_winrm_bodies,
+            winrm_command_text: parameters.winrm_command_text,
+            winrm_auto_map_username: parameters.winrm_auto_map_username,
+            winrm_cleanup_shells_on_kill: parameters.winrm_cleanup_shells_on_kill,
+            winrm_cleanup_shells_on_expiry: parameters.winrm_cleanup_shells_on_expiry,
             login_protection_enabled: parameters.login_protection_enabled,
             login_protection_retention_seconds: parameters.login_protection_retention_seconds,
             lp_ip_max_attempts: parameters.lp_ip_max_attempts,
@@ -364,6 +374,11 @@ struct ParameterUpdate {
     pub max_api_token_duration_seconds: Option<Option<i64>>,
     pub record_scp: Option<bool>,
     pub record_desktop_keyboard_input: Option<bool>,
+    pub record_winrm_bodies: Option<bool>,
+    pub winrm_command_text: Option<Parameters::WinRmCommandText>,
+    pub winrm_auto_map_username: Option<bool>,
+    pub winrm_cleanup_shells_on_kill: Option<bool>,
+    pub winrm_cleanup_shells_on_expiry: Option<bool>,
     pub login_protection_enabled: Option<bool>,
     #[oai(validator(minimum(value = "1")))]
     pub login_protection_retention_seconds: Option<i32>,
@@ -619,6 +634,13 @@ impl Api {
         parameters.record_scp = body.record_scp.map_or(NotSet, Set);
         parameters.record_desktop_keyboard_input =
             body.record_desktop_keyboard_input.map_or(NotSet, Set);
+        parameters.record_winrm_bodies = body.record_winrm_bodies.map_or(NotSet, Set);
+        parameters.winrm_command_text = body.winrm_command_text.map_or(NotSet, Set);
+        parameters.winrm_auto_map_username = body.winrm_auto_map_username.map_or(NotSet, Set);
+        parameters.winrm_cleanup_shells_on_kill =
+            body.winrm_cleanup_shells_on_kill.map_or(NotSet, Set);
+        parameters.winrm_cleanup_shells_on_expiry =
+            body.winrm_cleanup_shells_on_expiry.map_or(NotSet, Set);
 
         #[allow(clippy::cast_possible_wrap)]
         if let Some(ref policy) = body.password_policy {

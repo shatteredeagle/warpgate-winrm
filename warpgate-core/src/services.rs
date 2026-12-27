@@ -36,8 +36,9 @@ use crate::rate_limiting::RateLimiterRegistry;
 use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
-    AuthStateOptions, AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum,
-    DatabaseConfigProvider, ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
+    AuthStateOptions, AuthStateStore, CachedParameter, CloseCause, ConfigProvider,
+    ConfigProviderEnum, DatabaseConfigProvider, ListenerStatusRegistry, SecretBackendRegistry,
+    SessionsFilter, State,
 };
 
 #[derive(Clone)]
@@ -68,17 +69,37 @@ const SESSION_CHANGE_COALESCE_WINDOW: Duration = Duration::from_millis(100);
 
 const TICKET_EXPIRY_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long a stopping node waits for its peers to take the news of its ended sessions.
+const STOP_NOTIFY_BOUND: Duration = Duration::from_secs(4);
+
 impl Services {
     pub async fn close_sessions(&self, scope: SessionsFilter) -> Result<(), WarpgateError> {
         scope.revoke(&self.db).await?;
-        self.close_everywhere(&scope).await;
+        self.close_everywhere(&scope, CloseCause::Requested).await;
         Ok(())
     }
 
+    /// Tells every live peer that this node ended `ids` because it is stopping
+    /// (their rows are gone from the database), so that the peers end their
+    /// views of them now. Best effort and bounded: a peer that is not reached
+    /// finds the end by its own poll. Call it after the sessions ended.
+    pub async fn close_stopped_sessions_on_peers(&self, ids: Vec<UserSessionId>) {
+        if ids.is_empty() {
+            return;
+        }
+        let scope = SessionsFilter::Sessions { ids };
+        let told = self
+            .cluster
+            .close_sessions_on_peers(&scope, CloseCause::Shutdown);
+        if tokio::time::timeout(STOP_NOTIFY_BOUND, told).await.is_err() {
+            warn!("Telling the peers about the ended sessions timed out");
+        }
+    }
+
     /// Closes the live handles of already-ended sessions on every node.
-    async fn close_everywhere(&self, scope: &SessionsFilter) {
-        State::close_local_sessions(&self.state, scope).await;
-        self.cluster.close_sessions_on_peers(scope).await;
+    async fn close_everywhere(&self, scope: &SessionsFilter, cause: CloseCause) {
+        State::close_local_sessions(&self.state, scope, cause).await;
+        self.cluster.close_sessions_on_peers(scope, cause).await;
     }
 
     /// Joins the cluster and starts the reaper.
@@ -92,7 +113,10 @@ impl Services {
                 match crate::cluster::reap(&services.db).await {
                     Ok(ids) if !ids.is_empty() => {
                         services
-                            .close_everywhere(&SessionsFilter::Sessions { ids })
+                            .close_everywhere(
+                                &SessionsFilter::Sessions { ids },
+                                CloseCause::NodeLost,
+                            )
                             .await;
                     }
                     Ok(_) => {}

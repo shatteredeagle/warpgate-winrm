@@ -20,10 +20,12 @@ use uuid::Uuid;
 use warpgate_ca::{CLUSTER_TLS_SNI_NAME, ClusterTlsIdentity};
 use warpgate_common::http_headers::X_WARPGATE_CLUSTER_NODE;
 use warpgate_common::{NodeId, Protocol, UserId, UserSessionId, WarpgateError};
-use warpgate_db_entities::{HttpSession, Node, Parameters, TargetSession, UserSession};
+use warpgate_db_entities::{
+    HttpSession, Node, Parameters, TargetSession, UserSession, WinRmSessionPresence,
+};
 use warpgate_tls::configure_cluster_tls_connector;
 
-use crate::SessionsFilter;
+use crate::{CloseCause, SessionsFilter};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 pub const REAP_INTERVAL: Duration = Duration::from_secs(15);
@@ -32,6 +34,16 @@ const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(10);
 pub const NOTIFICATIONS_ROUTE: &str = "/cluster/notifications";
 pub const CLOSE_SESSIONS_ROUTE: &str = "/cluster/close-sessions";
+
+/// The body of a peer's request to close live sessions. `cause` is absent from
+/// requests of nodes that do not send it, which read as `Requested`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseSessionsRequest {
+    #[serde(flatten)]
+    pub scope: SessionsFilter,
+    #[serde(default)]
+    pub cause: CloseCause,
+}
 
 /// A refresh notification sent between nodes, used to feed UI update websockets
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,8 +138,12 @@ impl Cluster {
         self.notifications.subscribe()
     }
 
-    pub async fn close_sessions_on_peers(&self, scope: &SessionsFilter) {
-        self.for_each_peer(|peer| self.post_to_peer(peer.into(), CLOSE_SESSIONS_ROUTE, scope))
+    pub async fn close_sessions_on_peers(&self, scope: &SessionsFilter, cause: CloseCause) {
+        let request = CloseSessionsRequest {
+            scope: scope.clone(),
+            cause,
+        };
+        self.for_each_peer(|peer| self.post_to_peer(peer.into(), CLOSE_SESSIONS_ROUTE, &request))
             .await;
     }
 
@@ -455,6 +471,20 @@ async fn end_children_of_ended_parents(db: &DatabaseConnection) -> Result<(), Wa
     Ok(())
 }
 
+/// A node that is gone has no more connections in any session: its presence
+/// rows would only keep the owner of a WinRM session from ending it, until
+/// they age out.
+async fn delete_presence_of_dead_nodes(
+    db: &DatabaseConnection,
+    live: Vec<NodeId>,
+) -> Result<(), WarpgateError> {
+    WinRmSessionPresence::Entity::delete_many()
+        .filter(WinRmSessionPresence::Column::NodeId.is_not_in(live))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn alive_nodes(db: &DatabaseConnection) -> Result<Vec<Node::Model>, WarpgateError> {
     let cutoff = OffsetDateTime::now_utc() - HEARTBEAT_TIMEOUT;
     Ok(Node::Entity::find()
@@ -489,6 +519,7 @@ pub async fn reap(db: &DatabaseConnection) -> Result<Vec<UserSessionId>, Warpgat
     let mut ended = if live.is_empty() {
         vec![]
     } else {
+        delete_presence_of_dead_nodes(db, live.clone()).await?;
         end_connection_bound_sessions(db, UserSession::Column::NodeId.is_not_in(live)).await?
     };
 
@@ -759,6 +790,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reap_deletes_the_presence_of_dead_nodes() {
+        let db = migrated_db().await;
+        let live_node = register_node(&db).await;
+        let session = user_session(&db, Some(live_node), Protocol::Ssh).await;
+        for node in [live_node, Uuid::new_v4()] {
+            WinRmSessionPresence::touch(
+                &db,
+                UserSessionId(session),
+                NodeId(node),
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        }
+
+        reap(&db).await.unwrap();
+
+        let rows = WinRmSessionPresence::Entity::find().all(&db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].node_id, NodeId(live_node));
+    }
+
+    #[tokio::test]
     async fn reap_keeps_sessions_when_the_node_list_reads_empty() {
         let db = migrated_db().await;
 
@@ -854,5 +908,36 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(by_id, vec![UserSessionId(under_live)]);
+    }
+
+    #[test]
+    fn a_close_request_without_a_cause_is_a_plain_close() {
+        let old: CloseSessionsRequest = serde_json::from_str(r#"{"type":"all"}"#).unwrap();
+        assert!(matches!(old.scope, SessionsFilter::All));
+        assert_eq!(old.cause, CloseCause::Requested);
+        let body = serde_json::to_string(&CloseSessionsRequest {
+            scope: SessionsFilter::All,
+            cause: CloseCause::NodeLost,
+        })
+        .unwrap();
+        let back: CloseSessionsRequest = serde_json::from_str(&body).unwrap();
+        assert_eq!(back.cause, CloseCause::NodeLost);
+        // a node that knows no causes still reads the scope
+        assert!(serde_json::from_str::<SessionsFilter>(&body).is_ok());
+    }
+
+    #[test]
+    fn the_stop_cause_is_a_new_value_of_the_same_field() {
+        let body = serde_json::to_string(&CloseSessionsRequest {
+            scope: SessionsFilter::All,
+            cause: CloseCause::Shutdown,
+        })
+        .unwrap();
+        assert!(body.contains(r#""cause":"shutdown""#), "{body}");
+        let back: CloseSessionsRequest = serde_json::from_str(&body).unwrap();
+        assert_eq!(back.cause, CloseCause::Shutdown);
+        // the scope stays readable by a node that knows no causes (such a node
+        // refuses the unknown value itself; the sender only logs the refusal)
+        assert!(serde_json::from_str::<SessionsFilter>(&body).is_ok());
     }
 }

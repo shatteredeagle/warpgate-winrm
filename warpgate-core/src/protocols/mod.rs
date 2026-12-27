@@ -23,7 +23,8 @@ pub use desktop::{
 };
 pub use framebuffer::{Framebuffer, PngEncodeError, Rect, decode_png_rgba};
 pub use handle::{
-    AbortSessionHandle, AdmittedTarget, SessionHandle, TargetSessionStart, WarpgateServerHandle,
+    AbortSessionHandle, AdmittedTarget, CloseCause, SessionHandle, TargetSessionStart,
+    WarpgateServerHandle,
 };
 pub use tcp::{TCP_TARGET_CONNECT_TIMEOUT, connect_tcp_target};
 pub use terminal_screen::{

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -18,8 +19,31 @@ use crate::logging::AuditEvent;
 use crate::rate_limiting::{RateLimiterRegistry, stack_rate_limiters};
 use crate::{ApprovedTarget, CachedParameter, State, TargetAuthorization, UserSessionState};
 
+/// Why live sessions are being closed on a node. Handles that tell an end
+/// from outside apart from other ends read it; the rest ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseCause {
+    /// An administrator or a user action (a kill, a deleted user, a revoked ticket)
+    #[default]
+    Requested,
+    /// The cluster node that owned the sessions was lost and the reaper ended them
+    NodeLost,
+    /// The node that owned the sessions stopped and ended them itself: the
+    /// receiving node ends its share of them as it would on finding them ended,
+    /// without remembering a kill. A node that does not know this cause refuses the
+    /// request; the sender logs that and the receiver finds the end by its poll.
+    Shutdown,
+}
+
 pub trait SessionHandle {
     fn close(&mut self);
+
+    /// Closes the session for `cause`. Defaults to a plain [`Self::close`].
+    fn close_for(&mut self, cause: CloseCause) {
+        let _ = cause;
+        self.close();
+    }
 }
 
 pub struct AbortSessionHandle(AbortSignal);
