@@ -42,6 +42,7 @@ members = [
 # credential-less CredSSP mode interactive-logon targets need; ironrdp-svc/-dvc bound client
 # channel message sizes. vnc-rs adds an end-of-update event
 exclude = [
+    "vendor/picky-krb",
     "vendor/ironrdp-acceptor",
     "vendor/ironrdp-async",
     "vendor/ironrdp-connector",
@@ -60,6 +61,7 @@ ironrdp-connector = { path = "vendor/ironrdp-connector" }
 ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
 ironrdp-server = { path = "vendor/ironrdp-server" }
 ironrdp-svc = { path = "vendor/ironrdp-svc" }
+picky-krb = { path = "vendor/picky-krb" }
 vnc-rs = { path = "vendor/vnc-rs" }
 
 [workspace.dependencies]

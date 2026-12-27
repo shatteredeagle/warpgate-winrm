@@ -1,0 +1,12 @@
+diff -ruN a/src/gss_api.rs b/src/gss_api.rs
+--- a/src/gss_api.rs
++++ b/src/gss_api.rs
+@@ -333,7 +333,7 @@
+ 
+         let mut deserializer = picky_asn1_der::Deserializer::new_from_bytes(&raw);
+ 
+-        Ok(Self(T::deserialize(&mut deserializer).unwrap()))
++        Ok(Self(T::deserialize(&mut deserializer).map_err(<D::Error as de::Error>::custom)?))
+     }
+ }
+ 
