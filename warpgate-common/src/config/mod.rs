@@ -24,7 +24,10 @@ pub use specific_target::*;
 pub use target::*;
 pub use target_winrm::*;
 use uuid::Uuid;
-pub use warnings::{clear_config_warnings, emit_config_warning, emit_runtime_warning, warnings};
+pub use warnings::{
+    clear_config_warnings, emit_config_warning, emit_runtime_warning, retract_runtime_warnings,
+    warnings,
+};
 use warpgate_sso::SsoProviderConfig;
 use warpgate_tls::IntoTlsCertificateRelativePaths;
 pub use winrm::*;

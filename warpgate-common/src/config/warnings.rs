@@ -26,6 +26,14 @@ pub fn emit_runtime_warning(message: String) {
     push(&RUNTIME_WARNINGS, message);
 }
 
+/// Removes the runtime warnings that start with `prefix`, for a problem that
+/// has been fixed.
+pub fn retract_runtime_warnings(prefix: &str) {
+    if let Ok(mut warnings) = RUNTIME_WARNINGS.lock() {
+        warnings.retain(|w| !w.starts_with(prefix));
+    }
+}
+
 pub fn warnings() -> Vec<String> {
     let mut warnings = CONFIG_WARNINGS.lock().map_or_default(|w| w.clone());
     warnings.extend(RUNTIME_WARNINGS.lock().map_or_default(|w| w.clone()));
