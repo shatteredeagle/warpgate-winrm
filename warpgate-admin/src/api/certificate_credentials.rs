@@ -160,6 +160,7 @@ impl ListApi {
             "certificate",
             Some(&credential_name),
             &user,
+            None,
         );
 
         Ok(IssueCertificateCredentialResponse::Issued(Json(
@@ -222,6 +223,7 @@ impl DetailApi {
             "certificate",
             Some(&model.label),
             &user,
+            None,
         );
 
         Ok(UpdateCertificateCredentialResponse::Updated(Json(
@@ -276,6 +278,7 @@ impl DetailApi {
             "certificate",
             Some(&credential_name),
             &user,
+            None,
         );
 
         Ok(RevokeCertificateCredentialResponse::Revoked)

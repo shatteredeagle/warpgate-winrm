@@ -15,7 +15,9 @@ use warpgate_common_http::errors::{bad_request, invalid_field};
 use warpgate_core::SessionsFilter;
 use warpgate_core::logging::{AuditEvent, format_related_ids};
 use warpgate_core::resources::audit;
-use warpgate_db_entities::{AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment};
+use warpgate_db_entities::{
+    AdminRole, Role, User, UserAdminRoleAssignment, UserRoleAssignment, WinRmShell,
+};
 
 use super::{AdminContext, guard_user_mutation};
 use crate::api::common::case_insensitive_search;
@@ -351,6 +353,9 @@ impl DetailApi {
             .filter(UserAdminRoleAssignment::Column::UserId.eq(user.id))
             .exec(db)
             .await?;
+
+        // the nodes close the user's shells on the targets
+        WinRmShell::owe_close(db, user.id).await?;
 
         AuditEvent::UserDeleted {
             user_id: user.id,

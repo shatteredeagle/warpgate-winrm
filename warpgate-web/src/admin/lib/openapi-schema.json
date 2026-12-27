@@ -1790,7 +1790,14 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "409": {
             "description": "",
@@ -3457,6 +3464,241 @@
         "operationId": "delete_sso_credential"
       }
     },
+    "/users/{user_id}/credentials/kerberos": {
+      "get": {
+        "parameters": [
+          {
+            "name": "user_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExistingKerberosCredential"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "get_kerberos_credentials"
+      },
+      "post": {
+        "parameters": [
+          {
+            "name": "user_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKerberosCredential"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExistingKerberosCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "create_kerberos_credential"
+      }
+    },
+    "/users/{user_id}/credentials/kerberos/{id}": {
+      "put": {
+        "parameters": [
+          {
+            "name": "user_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateKerberosCredential"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExistingKerberosCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "update_kerberos_credential"
+      },
+      "delete": {
+        "parameters": [
+          {
+            "name": "user_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          },
+          {
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "required": true,
+            "deprecated": false,
+            "explode": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "delete_kerberos_credential"
+      }
+    },
     "/users/{user_id}/credentials/public-keys": {
       "get": {
         "parameters": [
@@ -4396,6 +4638,71 @@
           }
         ],
         "operationId": "check_ssh_host_key"
+      }
+    },
+    "/tls/check-certificate": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json; charset=utf-8": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckTlsCertificateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckTlsCertificateResponseBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The target could not be reached or did not complete a TLS handshake",
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TokenSecurityScheme": []
+          },
+          {
+            "CookieSecurityScheme": []
+          }
+        ],
+        "operationId": "check_tls_certificate"
       }
     },
     "/login-protection/blocked-ips": {
@@ -6148,6 +6455,87 @@
           }
         }
       },
+      "CheckTlsCertificateRequest": {
+        "type": "object",
+        "title": "CheckTlsCertificateRequest",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "The host of the target being edited, as typed in the form",
+            "maxLength": 253,
+            "minLength": 1
+          },
+          "port": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535.0,
+            "minimum": 1.0
+          },
+          "crypto_level": {
+            "description": "The target's TLS crypto level; defaults to `Normal`",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TlsCryptoLevel"
+              },
+              {
+                "description": "The target's TLS crypto level; defaults to `Normal`"
+              }
+            ]
+          }
+        }
+      },
+      "CheckTlsCertificateResponseBody": {
+        "type": "object",
+        "title": "CheckTlsCertificateResponseBody",
+        "required": [
+          "subject",
+          "issuer",
+          "not_before",
+          "not_after",
+          "sha256",
+          "subject_alt_names",
+          "chain_length",
+          "self_signed"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "not_before": {
+            "type": "string",
+            "description": "RFC 3339"
+          },
+          "not_after": {
+            "type": "string",
+            "description": "RFC 3339"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 fingerprint of the certificate, `AA:BB:..`; this is the value\nto pin"
+          },
+          "subject_alt_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "chain_length": {
+            "type": "integer",
+            "format": "uint32",
+            "description": "Certificates the server sent, its own included"
+          },
+          "self_signed": {
+            "type": "boolean"
+          }
+        }
+      },
       "ConnectionSecurity": {
         "type": "object",
         "title": "ConnectionSecurity",
@@ -7241,6 +7629,31 @@
           "Enroll",
           "Require"
         ]
+      },
+      "NewKerberosCredential": {
+        "type": "object",
+        "title": "NewKerberosCredential",
+        "required": [
+          "principal"
+        ],
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "`user@REALM`, e.g. `alice@EXAMPLE.COM`",
+            "maxLength": 255,
+            "minLength": 3
+          },
+          "bound_sid": {
+            "type": "string",
+            "description": "Bind the credential to this account SID (`Get-ADUser alice | select SID`).\nA ticket whose PAC names another SID is refused, so an account deleted\nand recreated under the same name does not inherit the credential.\nEmpty/absent: not bound",
+            "maxLength": 255
+          },
+          "bind_on_next_login": {
+            "type": "boolean",
+            "description": "Bind to the SID of the PAC at the next successful login (ignored when\n`bound_sid` is set)",
+            "default": false
+          }
+        }
       },
       "NewOtpCredential": {
         "type": "object",
@@ -10381,6 +10794,30 @@
         "properties": {
           "label": {
             "type": "string"
+          }
+        }
+      },
+      "UpdateKerberosCredential": {
+        "type": "object",
+        "title": "UpdateKerberosCredential",
+        "required": [
+          "principal"
+        ],
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "`user@REALM`, e.g. `alice@EXAMPLE.COM`",
+            "maxLength": 255,
+            "minLength": 3
+          },
+          "bound_sid": {
+            "type": "string",
+            "description": "The account SID the credential is bound to. Absent: the binding is\nleft as it is. `null` or empty: the binding is removed. A SID: bound\nto it. (A client that predates this field and omits it no longer\nremoves the binding.)",
+            "maxLength": 255
+          },
+          "bind_on_next_login": {
+            "type": "boolean",
+            "description": "Bind to the SID of the PAC at the next successful login. Only applies\nwhile the credential has no SID. Absent: left as it is, unless the\nbinding is removed by this request (then off)."
           }
         }
       },

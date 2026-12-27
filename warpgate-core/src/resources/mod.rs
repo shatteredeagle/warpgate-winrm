@@ -42,6 +42,11 @@ pub enum ResourceError {
     LastClientKey,
     #[error("invalid TLS CA certificate: {0}")]
     InvalidTlsCa(RustlsSetupError),
+    #[error("{reason}")]
+    InvalidOption {
+        field: &'static str,
+        reason: &'static str,
+    },
 
     #[error(transparent)]
     Other(#[from] WarpgateError),
@@ -182,12 +187,13 @@ fn name_taken(err: DbErr) -> ResourceError {
 
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod tests {
-    use sea_orm::{Database, DatabaseConnection, EntityTrait};
+    use sea_orm::ActiveValue::Set;
+    use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, EntityTrait};
     use serde_json::json;
     use uuid::Uuid;
-    use warpgate_common::{ProviderId, TargetId};
+    use warpgate_common::{ProviderId, TargetId, UserId};
     use warpgate_db_entities::Parameters::{ConfigMigrationValues, set_config_migration_values};
-    use warpgate_db_entities::{Target, TargetRoleAssignment};
+    use warpgate_db_entities::{Target, TargetRoleAssignment, WinRmShell};
     use warpgate_db_migrations::migrate_database;
 
     use super::roles::RoleDataRequest;
@@ -272,6 +278,39 @@ pub(crate) mod tests {
         assert_eq!(assignments(&db).await, 0);
         let result = targets::delete(&db, Actor::Admin, web.id).await;
         assert!(matches!(result, Err(ResourceError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_target_deletes_its_winrm_shell_rows() {
+        let db = db().await;
+        let web = targets::create(&db, Actor::Admin, &ssh("web"))
+            .await
+            .unwrap()
+            .skip_audit();
+        let kept = TargetId(Uuid::new_v4());
+        for (target, shell_id) in [(web.id, "A"), (web.id, "B"), (kept, "C")] {
+            WinRmShell::ActiveModel {
+                user_id: Set(UserId(Uuid::new_v4())),
+                target_id: Set(target),
+                shell_id: Set(shell_id.into()),
+                created: Set(time::OffsetDateTime::now_utc()),
+                expires_at: Set(time::OffsetDateTime::now_utc()),
+                last_session_id: Set(None),
+                detached: Set(false),
+                resource_uri: Set(None),
+                client_session_id: Set(None),
+                cleanup_node_id: Set(None),
+                cleanup_claimed_at: Set(None),
+                needs_credential: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let _ = targets::delete(&db, Actor::Admin, web.id).await.unwrap();
+        let left = WinRmShell::Entity::find().all(&db).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].target_id, kept);
     }
 
     #[tokio::test]
@@ -414,6 +453,92 @@ pub(crate) mod tests {
             assert!(matches!(result, Err(ResourceError::Manual)), "{result:?}");
         }
         targets::update(&db, Actor::Admin, manual.id, &ssh("manual"))
+            .await
+            .unwrap()
+            .skip_audit();
+    }
+
+    #[tokio::test]
+    async fn winrm_settings_that_can_never_work_are_refused_on_save() {
+        let db = db().await;
+        let field = async |options: serde_json::Value| match targets::create(
+            &db,
+            Actor::Admin,
+            &target("w", json!({"winrm": options})),
+        )
+        .await
+        {
+            Err(ResourceError::InvalidOption { field, .. }) => Some(field),
+            Ok(created) => {
+                created.skip_audit();
+                None
+            }
+            Err(other) => panic!("{other:?}"),
+        };
+        let basic = json!({"kind": "basic", "password": "p"});
+        let negotiate = json!({"kind": "negotiate", "password": "p"});
+
+        assert_eq!(field(json!({"host": ""})).await, Some("options.host"));
+        assert_eq!(field(json!({"host": " "})).await, Some("options.host"));
+        assert_eq!(
+            field(json!({"host": "h", "tls": {"mode": "disabled"}, "auth": basic})).await,
+            Some("options.tls.mode")
+        );
+        assert_eq!(
+            field(json!({"host": "h", "username": "a:b", "auth": basic})).await,
+            Some("options.username")
+        );
+        assert_eq!(
+            field(json!({"host": "h", "domain": "a:b", "auth": basic})).await,
+            Some("options.username")
+        );
+        // Negotiate has none of these limits
+        assert_eq!(
+            field(json!({
+                "host": "h", "username": "a:b",
+                "tls": {"mode": "disabled"}, "auth": negotiate,
+            }))
+            .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_that_cannot_be_read_does_not_break_the_others() {
+        let db = db().await;
+        targets::create(&db, Actor::Admin, &ssh("web"))
+            .await
+            .unwrap()
+            .skip_audit();
+        // The shape of the WinRM auth before its kinds were Basic and Negotiate
+        let old_id = TargetId(Uuid::new_v4());
+        Target::ActiveModel {
+            id: Set(old_id),
+            name: Set("old-winrm".into()),
+            description: Set(String::new()),
+            kind: Set(Target::TargetKind::WinRm),
+            options: Set(json!({
+                "winrm": {"host": "h", "auth": {"kind": "password", "password": ""}},
+            })),
+            ticket_requests_disabled: Set(false),
+            ticket_require_approval: Set(false),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let current = reconcile::load_current(&db).await.unwrap();
+        let names: Vec<_> = current.targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["web"]);
+        // The name stays taken, so a plan cannot silently reuse it
+        let result = targets::create(&db, Actor::Admin, &ssh("old-winrm")).await;
+        assert!(matches!(result, Err(ResourceError::NameTaken)));
+
+        // the only way to free the name is to delete the row by its id
+        let _ = targets::delete(&db, Actor::Admin, old_id).await.unwrap();
+        targets::create(&db, Actor::Admin, &ssh("old-winrm"))
             .await
             .unwrap()
             .skip_audit();

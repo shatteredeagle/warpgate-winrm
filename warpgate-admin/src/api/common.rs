@@ -16,17 +16,29 @@ pub async fn audited<M: Audited>(admin: &AdminContext, write: Unaudited<M>) -> M
         .await
 }
 
+/// The SID a Kerberos credential is bound to, before and after a change.
+pub struct BoundSid {
+    /// After the change (before it, for a deletion)
+    pub new: Option<String>,
+    /// Before the change
+    pub previous: Option<String>,
+}
+
 pub fn audit_credential(
     admin: &AdminContext,
     change: CredentialChange,
     credential_type: &str,
     credential_name: Option<&str>,
     user: &User::Model,
+    bound_sid: Option<BoundSid>,
 ) {
+    let (bound_sid, previous_bound_sid) = bound_sid.map_or((None, None), |b| (b.new, b.previous));
     AuditEvent::CredentialChanged {
         change,
         credential_type: credential_type.to_owned(),
         credential_name: credential_name.map(str::to_owned),
+        bound_sid,
+        previous_bound_sid,
         via: CredentialChangedVia::Admin,
         user_id: user.id,
         username: user.username.clone(),
