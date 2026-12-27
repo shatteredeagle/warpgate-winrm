@@ -177,6 +177,7 @@ impl ListApi {
             "public_key",
             Some(&credential_name),
             &user,
+            None,
         );
 
         Ok(CreatePublicKeyCredentialResponse::Created(Json(
@@ -252,6 +253,7 @@ impl DetailApi {
             "public_key",
             Some(&model.label),
             &user,
+            None,
         );
 
         Ok(UpdatePublicKeyCredentialResponse::Updated(Json(
@@ -300,6 +302,7 @@ impl DetailApi {
             "public_key",
             Some(&credential_name),
             &user,
+            None,
         );
 
         Ok(DeleteCredentialResponse::Deleted)

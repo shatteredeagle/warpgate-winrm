@@ -15,6 +15,7 @@ pub(crate) mod common;
 pub(crate) use admin_scheme::{AdminContext, ClusterOrAdminContext, guard_user_mutation};
 pub use common::admin_permission_set;
 pub use limited_json::SELF_LIMITED_ROUTES;
+mod kerberos_credentials;
 mod known_hosts_detail;
 mod known_hosts_list;
 mod ldap_servers;
@@ -42,6 +43,7 @@ mod ticket_requests_detail;
 mod ticket_requests_list;
 mod tickets_detail;
 mod tickets_list;
+mod tls_certificate_check;
 pub mod users;
 
 pub use warpgate_common::api::AnySecurityScheme;
@@ -72,6 +74,10 @@ pub fn get() -> impl OpenApi {
         (
             (sso_credentials::ListApi, sso_credentials::DetailApi),
             (
+                kerberos_credentials::ListApi,
+                kerberos_credentials::DetailApi,
+            ),
+            (
                 public_key_credentials::ListApi,
                 public_key_credentials::DetailApi,
             ),
@@ -85,6 +91,7 @@ pub fn get() -> impl OpenApi {
             parameters::Api,
             (
                 ssh_connection_test::Api,
+                tls_certificate_check::Api,
                 login_protection::Api,
                 network_status::Api,
             ),

@@ -109,6 +109,7 @@ fn emit_authentication_failed(client_ip: Option<IpAddr>, credential_type: &str, 
         username: String::new(),
         credentials: credential_type.to_owned(),
         reason: reason.to_owned(),
+        user_id: None,
     }
     .emit();
 }

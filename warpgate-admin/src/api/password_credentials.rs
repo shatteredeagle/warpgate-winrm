@@ -113,7 +113,14 @@ impl ListApi {
             return Ok(CreatePasswordCredentialResponse::NotFound);
         };
 
-        audit_credential(&admin, CredentialChange::Created, "password", None, &user);
+        audit_credential(
+            &admin,
+            CredentialChange::Created,
+            "password",
+            None,
+            &user,
+            None,
+        );
 
         Ok(CreatePasswordCredentialResponse::Created(Json(
             object.into(),
@@ -163,7 +170,14 @@ impl DetailApi {
             return Ok(DeleteCredentialResponse::NotFound);
         };
 
-        audit_credential(&admin, CredentialChange::Deleted, "password", None, &user);
+        audit_credential(
+            &admin,
+            CredentialChange::Deleted,
+            "password",
+            None,
+            &user,
+            None,
+        );
 
         Ok(DeleteCredentialResponse::Deleted)
     }
