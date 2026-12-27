@@ -49,6 +49,9 @@ config-schema:
 gitops-schema:
     cargo run -p warpgate-gitops --bin gitops-schema > gitops-schema.json
 
+fuzz-smoke seconds="20":
+    scripts/fork/fuzz-smoke.sh {{seconds}}
+
 cleanup: (fix "--allow-dirty") (clippy "--fix" "--allow-dirty") fmt svelte-check lint
 
 udeps:
