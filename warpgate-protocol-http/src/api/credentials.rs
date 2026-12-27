@@ -54,6 +54,24 @@ impl From<entities::SsoCredential::Model> for ExistingSsoCredential {
 }
 
 #[derive(Object)]
+struct ExistingKerberosCredential {
+    id: Uuid,
+    principal: String,
+    /// Whether the credential is bound to one account SID
+    sid_bound: bool,
+}
+
+impl From<entities::KerberosCredential::Model> for ExistingKerberosCredential {
+    fn from(credential: entities::KerberosCredential::Model) -> Self {
+        Self {
+            id: credential.id,
+            principal: credential.principal,
+            sid_bound: credential.bound_sid.is_some(),
+        }
+    }
+}
+
+#[derive(Object)]
 struct ChangePasswordRequest {
     password: String,
 }
@@ -73,6 +91,8 @@ pub struct CredentialsState {
     public_keys: Vec<ExistingPublicKeyCredential>,
     certificates: Vec<ExistingCertificateCredential>,
     sso: Vec<ExistingSsoCredential>,
+    /// Managed by administrators; read-only here
+    kerberos: Vec<ExistingKerberosCredential>,
     credential_policy: UserRequireCredentialsPolicy,
     ldap_linked: bool,
     password_policy: PasswordPolicy,
@@ -262,6 +282,11 @@ impl Api {
             .all(db)
             .await?;
 
+        let kerberos_creds = user
+            .find_related(entities::KerberosCredential::Entity)
+            .all(db)
+            .await?;
+
         let pk_creds = user
             .find_related(entities::PublicKeyCredential::Entity)
             .all(db)
@@ -284,6 +309,7 @@ impl Api {
             public_keys: pk_creds.into_iter().map(Into::into).collect(),
             certificates: cert_creds.into_iter().map(Into::into).collect(),
             sso: sso_creds.into_iter().map(Into::into).collect(),
+            kerberos: kerberos_creds.into_iter().map(Into::into).collect(),
             credential_policy: user_cfg.credential_policy.unwrap_or_default(),
             ldap_linked: user.ldap_server_id.is_some(),
             password_policy: parameters.password_policy(),

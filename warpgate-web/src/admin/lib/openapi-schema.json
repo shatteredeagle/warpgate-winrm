@@ -6461,6 +6461,32 @@
           }
         }
       },
+      "ExistingKerberosCredential": {
+        "type": "object",
+        "title": "ExistingKerberosCredential",
+        "required": [
+          "id",
+          "principal",
+          "bind_on_next_login"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "bound_sid": {
+            "type": "string",
+            "description": "The account's SID the credential is bound to (`S-1-5-21-...`), if any"
+          },
+          "bind_on_next_login": {
+            "type": "boolean",
+            "description": "The credential binds to the SID of the PAC at the next successful login"
+          }
+        }
+      },
       "ExistingOtpCredential": {
         "type": "object",
         "title": "ExistingOtpCredential",
@@ -7423,6 +7449,21 @@
           "record_desktop_keyboard_input": {
             "type": "boolean"
           },
+          "record_winrm_bodies": {
+            "type": "boolean"
+          },
+          "winrm_command_text": {
+            "$ref": "#/components/schemas/WinRmCommandText"
+          },
+          "winrm_auto_map_username": {
+            "type": "boolean"
+          },
+          "winrm_cleanup_shells_on_kill": {
+            "type": "boolean"
+          },
+          "winrm_cleanup_shells_on_expiry": {
+            "type": "boolean"
+          },
           "login_protection_enabled": {
             "type": "boolean"
           },
@@ -7602,6 +7643,11 @@
           "password_policy",
           "record_scp",
           "record_desktop_keyboard_input",
+          "record_winrm_bodies",
+          "winrm_command_text",
+          "winrm_auto_map_username",
+          "winrm_cleanup_shells_on_kill",
+          "winrm_cleanup_shells_on_expiry",
           "login_protection_enabled",
           "login_protection_retention_seconds",
           "lp_ip_max_attempts",
@@ -7707,6 +7753,21 @@
             "type": "boolean"
           },
           "record_desktop_keyboard_input": {
+            "type": "boolean"
+          },
+          "record_winrm_bodies": {
+            "type": "boolean"
+          },
+          "winrm_command_text": {
+            "$ref": "#/components/schemas/WinRmCommandText"
+          },
+          "winrm_auto_map_username": {
+            "type": "boolean"
+          },
+          "winrm_cleanup_shells_on_kill": {
+            "type": "boolean"
+          },
+          "winrm_cleanup_shells_on_expiry": {
             "type": "boolean"
           },
           "login_protection_enabled": {
@@ -8256,7 +8317,8 @@
           "Terminal",
           "Traffic",
           "Kubernetes",
-          "Desktop"
+          "Desktop",
+          "WinRm"
         ]
       },
       "RecordingsDiskConfig": {
@@ -10773,6 +10835,172 @@
         "properties": {
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "WinRmAskProtocol": {
+        "type": "string",
+        "description": "Upstream protocol of an ask-at-connect target",
+        "enum": [
+          "Basic",
+          "Negotiate"
+        ]
+      },
+      "WinRmCommandText": {
+        "type": "string",
+        "description": "How decoded PowerShell command text appears in WinRM audit events.",
+        "enum": [
+          "Redacted",
+          "Full",
+          "Off"
+        ]
+      },
+      "WinRmTargetAskAuth": {
+        "type": "object",
+        "title": "WinRmTargetAskAuth",
+        "description": "How Warpgate authenticates to the target once the user has supplied the\npassword. Deliberately has no `password` field and refuses unknown fields,\nso a stored secret cannot be smuggled into a target that must not hold one.",
+        "required": [
+          "protocol"
+        ],
+        "properties": {
+          "protocol": {
+            "$ref": "#/components/schemas/WinRmAskProtocol"
+          },
+          "ttl_minutes": {
+            "type": "integer",
+            "format": "uint32",
+            "description": "How long a supplied password is kept, counted from the moment it was\nsupplied. The session ending wipes it earlier.",
+            "default": 240,
+            "maximum": 720.0,
+            "minimum": 1.0
+          }
+        }
+      },
+      "WinRmTargetAuth": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WinRmTargetAuth_WinRmTargetBasicAuth"
+          },
+          {
+            "$ref": "#/components/schemas/WinRmTargetAuth_WinRmTargetNegotiateAuth"
+          },
+          {
+            "$ref": "#/components/schemas/WinRmTargetAuth_WinRmTargetAskAuth"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "Basic": "#/components/schemas/WinRmTargetAuth_WinRmTargetBasicAuth",
+            "Negotiate": "#/components/schemas/WinRmTargetAuth_WinRmTargetNegotiateAuth",
+            "AskAtConnect": "#/components/schemas/WinRmTargetAuth_WinRmTargetAskAuth"
+          }
+        }
+      },
+      "WinRmTargetAuth_WinRmTargetAskAuth": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "AskAtConnect"
+                ],
+                "example": "AskAtConnect"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/WinRmTargetAskAuth"
+          }
+        ]
+      },
+      "WinRmTargetAuth_WinRmTargetBasicAuth": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Basic"
+                ],
+                "example": "Basic"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/WinRmTargetBasicAuth"
+          }
+        ]
+      },
+      "WinRmTargetAuth_WinRmTargetNegotiateAuth": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Negotiate"
+                ],
+                "example": "Negotiate"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/WinRmTargetNegotiateAuth"
+          }
+        ]
+      },
+      "WinRmTargetBasicAuth": {
+        "type": "object",
+        "title": "WinRmTargetBasicAuth",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "WinRmTargetNegotiateAuth": {
+        "type": "object",
+        "title": "WinRmTargetNegotiateAuth",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "kdc_url": {
+            "type": "string",
+            "description": "Kerberos KDC: `tcp://dc:88`, `udp://dc:88` or a KDC proxy `https://`\nURL. When set, Negotiate uses Kerberos only, and NTLM only when\n`allow_ntlm_fallback` is on: an unreachable KDC fails the connection\notherwise. When empty, Negotiate uses NTLM.",
+            "maxLength": 2048,
+            "pattern": "^$|^(tcp|udp|https?)://.+"
+          },
+          "spn_host": {
+            "type": "string",
+            "description": "The host name Kerberos builds the service name `HTTP/<name>` from when\nit differs from `host` (an IP address, a forwarded port or a name that\nonly the KDC knows). Empty means `host`.",
+            "maxLength": 253
+          },
+          "allow_ntlm_fallback": {
+            "type": "boolean",
+            "description": "With a KDC URL set: let Negotiate fall back to NTLM when Kerberos\nfails. Off by default: the KDC's error answers are not authenticated,\nso whoever can disturb the KDC traffic could push the connection to\nNTLM and obtain a crackable or relayable proof of the stored account.\nWithout a KDC URL Negotiate uses NTLM anyway.",
+            "default": false
           }
         }
       },

@@ -116,6 +116,12 @@ mod m00108_ssh_post_quantum_host_key;
 mod m00109_post_quantum_policy;
 mod m00110_ssh_post_quantum_client_key;
 mod m00111_post_quantum_services;
+mod m50001_kerberos_credentials;
+mod m50002_winrm_parameters;
+mod m50003_winrm_cluster_state;
+mod m50004_winrm_shell_needs_credential;
+#[cfg(test)]
+mod test_db;
 
 pub(crate) mod helpers;
 
@@ -236,6 +242,10 @@ impl MigratorTrait for Migrator {
             Box::new(m00109_post_quantum_policy::Migration),
             Box::new(m00110_ssh_post_quantum_client_key::Migration),
             Box::new(m00111_post_quantum_services::Migration),
+            Box::new(m50001_kerberos_credentials::Migration),
+            Box::new(m50002_winrm_parameters::Migration),
+            Box::new(m50003_winrm_cluster_state::Migration),
+            Box::new(m50004_winrm_shell_needs_credential::Migration),
         ]
     }
 }
@@ -367,7 +377,7 @@ pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
         .unwrap();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use sea_orm::SqlxSqliteConnector;
     use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};

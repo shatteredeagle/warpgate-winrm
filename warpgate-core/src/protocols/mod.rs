@@ -21,7 +21,9 @@ pub use desktop::{
     truncate_clipboard_contents, truncate_clipboard_contents_in_place, within_deadline,
 };
 pub use framebuffer::{Framebuffer, PngEncodeError, Rect, decode_png_rgba};
-pub use handle::{AdmittedTarget, SessionHandle, TargetSessionStart, WarpgateServerHandle};
+pub use handle::{
+    AdmittedTarget, CloseCause, SessionHandle, TargetSessionStart, WarpgateServerHandle,
+};
 pub use terminal_screen::{
     MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TerminalScreen, sane_terminal_size,
 };

@@ -1906,6 +1906,13 @@
               "$ref": "#/components/schemas/ExistingSsoCredential"
             }
           },
+          "kerberos": {
+            "type": "array",
+            "description": "Managed by administrators; read-only here",
+            "items": {
+              "$ref": "#/components/schemas/ExistingKerberosCredential"
+            }
+          },
           "credential_policy": {
             "$ref": "#/components/schemas/UserRequireCredentialsPolicy"
           },
@@ -1970,6 +1977,28 @@
           },
           "fingerprint": {
             "type": "string"
+          }
+        }
+      },
+      "ExistingKerberosCredential": {
+        "type": "object",
+        "title": "ExistingKerberosCredential",
+        "required": [
+          "id",
+          "principal",
+          "sid_bound"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "sid_bound": {
+            "type": "boolean",
+            "description": "Whether the credential is bound to one account SID"
           }
         }
       },

@@ -13,6 +13,7 @@ macro_rules! with_every_entity {
             FailedLoginAttempt,
             HttpSession,
             IpBlock,
+            KerberosCredential,
             KnownHost,
             KubernetesSession,
             LdapServer,
@@ -40,6 +41,9 @@ macro_rules! with_every_entity {
             UserLockout,
             UserRoleAssignment,
             UserSession,
+            WinRmSession,
+            WinRmSessionPresence,
+            WinRmShell,
         ];
     };
 }

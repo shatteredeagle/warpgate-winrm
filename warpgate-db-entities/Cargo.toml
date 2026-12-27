@@ -25,3 +25,10 @@ warpgate-azure = { path = "../warpgate-azure" }
 warpgate-common = { path = "../warpgate-common", default-features = false }
 warpgate-ldap = { path = "../warpgate-ldap", default-features = false }
 warpgate-tls = { path = "../warpgate-tls", default-features = false }
+
+# The contention check in WinRmSession reads the driver's error, so it exists
+# only when a driver is built in. Without one no database can be opened.
+[features]
+postgres = ["sea-orm/sqlx-postgres"]
+mysql = ["sea-orm/sqlx-mysql"]
+sqlite = ["sea-orm/sqlx-sqlite"]

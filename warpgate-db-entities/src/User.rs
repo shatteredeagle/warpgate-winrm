@@ -11,7 +11,7 @@ use uuid::Uuid;
 use warpgate_common::{ProviderId, User, UserDetails, WarpgateError};
 
 use crate::{
-    CertificateCredential, OtpCredential, PasswordCredential, PublicKeyCredential, Role,
+    CertificateCredential, KerberosCredential, OtpCredential, PasswordCredential, PublicKeyCredential, Role,
     SsoCredential,
 };
 
@@ -86,6 +86,12 @@ impl Related<super::CertificateCredential::Entity> for Entity {
     }
 }
 
+impl Related<super::KerberosCredential::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::KerberosCredentials.def()
+    }
+}
+
 impl Related<super::SsoCredential::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::SsoCredentials.def()
@@ -106,6 +112,7 @@ pub enum Relation {
     PublicKeyCredentials,
     CertificateCredentials,
     SsoCredentials,
+    KerberosCredentials,
     ApiTokens,
     AdminRoles,
 }
@@ -128,6 +135,10 @@ impl RelationTrait for Relation {
             Self::CertificateCredentials => Entity::has_many(super::CertificateCredential::Entity)
                 .from(Column::Id)
                 .to(super::CertificateCredential::Column::UserId)
+                .into(),
+            Self::KerberosCredentials => Entity::has_many(super::KerberosCredential::Entity)
+                .from(Column::Id)
+                .to(super::KerberosCredential::Column::UserId)
                 .into(),
             Self::SsoCredentials => Entity::has_many(super::SsoCredential::Entity)
                 .from(Column::Id)
@@ -218,6 +229,13 @@ impl Model {
         );
         credentials.extend(
             self.find_related(SsoCredential::Entity)
+                .all(db)
+                .await?
+                .into_iter()
+                .map(Into::into),
+        );
+        credentials.extend(
+            self.find_related(KerberosCredential::Entity)
                 .all(db)
                 .await?
                 .into_iter()
