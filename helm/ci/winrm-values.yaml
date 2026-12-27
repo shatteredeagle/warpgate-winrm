@@ -1,0 +1,18 @@
+# Values for `helm lint` / `helm template` in .github/workflows/winrm-ci.yml
+setup:
+  winrm: 5986
+service:
+  type: LoadBalancer
+  ports:
+    winrm: 5986
+    winrmHttp: 5985
+postgresql:
+  enabled: true
+  passwordSecret: pg-secret/password
+tls_cert_secret: wg-tls
+winrm:
+  httpPort: 5985
+  kerberos:
+    keytabSecret: warpgate-winrm-keytab
+    spns: ["HTTP/wg.example.com@EXAMPLE.COM"]
+    realmAliases: {LAB: EXAMPLE.COM}

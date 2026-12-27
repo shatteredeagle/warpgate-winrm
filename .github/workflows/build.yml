@@ -10,6 +10,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'warp-tech/warpgate'
     strategy:
       matrix:
         include:
@@ -154,6 +155,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   build-windows:
+    if: github.repository == 'warp-tech/warpgate'
     # Publishes no artifact. The tests cover the crates with OS-dependent
     # behaviour: file access, signals, sockets and SQLite files
     name: Build (x86_64-windows)
@@ -192,6 +194,7 @@ jobs:
         run: cargo test --all-features -p warpgate-common -p warpgate-core -p warpgate-db-migrations -p warpgate -p warpgate-protocol-ssh
 
   config-schema:
+    if: github.repository == 'warp-tech/warpgate'
     name: Config schema check
     runs-on: ubuntu-24.04
 

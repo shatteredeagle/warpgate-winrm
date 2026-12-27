@@ -1,0 +1,203 @@
+name: WinRM fork CI
+
+# Checks for the WinRM fork on GitHub. The upstream workflows next to this file are guarded
+# with `github.repository == 'warp-tech/warpgate'` and do not run here.
+on:
+  push:
+    branches: [ '**' ]
+  pull_request:
+    branches: [ '**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - name: Tools
+        run: |
+          rustup component add rustfmt
+          cargo install --locked cargo-fmt-toml@0.0.16
+      - name: Format
+        run: |
+          cargo fmt --check
+          cargo fmt-toml --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: clippy
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+          rustup component add clippy
+          cargo install --locked just@1.4.0 cargo-cranky@0.3.0
+          # warpgate-web embeds ./dist with RustEmbed; linting ships no assets, so an empty folder is enough
+          mkdir -p warpgate-web/dist
+      - name: The lock file is complete
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      - name: Clippy (cranky)
+        run: cargo cranky --workspace --all-features --locked
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: warpgate-web/package-lock.json
+      - name: Install just
+        run: cargo install --locked just@1.4.0
+      - name: Dependencies and generated API clients
+        run: |
+          just npm ci
+          just openapi
+      - name: Lint (biome and svelte-check)
+        run: just lint
+      - name: Build
+        run: just npm run build
+      - name: Generated schema files are current
+        run: |
+          just openapi-all
+          # info.version is the `git describe` of the build, which differs per checkout (a shallow
+          # clone has no tags). Put the tracked value back so only real content differences fail.
+          for f in warpgate-web/src/admin/lib/openapi-schema.json warpgate-web/src/gateway/lib/openapi-schema.json; do
+            tracked=$(git show "HEAD:$f" | sed -n 's/^    "version": "\(.*\)"$/\1/p' | head -n 1)
+            sed -i "0,/^    \"version\": \".*\"/s//    \"version\": \"$tracked\"/" "$f"
+          done
+          git diff --exit-code -- warpgate-web/src/admin/lib/openapi-schema.json warpgate-web/src/gateway/lib/openapi-schema.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: web-dist
+          path: warpgate-web/dist
+          retention-days: 3
+
+  migrations:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/warp-tech/warpgate
+          git fetch --no-tags upstream main
+      - run: scripts/fork/check-migrations.sh upstream/main
+
+  schemas:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: schemas
+      - name: Setup
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+          cargo install --locked just@1.4.0
+          mkdir -p warpgate-web/dist
+      - name: config-schema.json and gitops-schema.json are current
+        run: |
+          just config-schema
+          just gitops-schema
+          git diff --exit-code config-schema.json gitops-schema.json
+
+  test:
+    # SQLite (the default database) and every feature
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: test
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: web-dist
+          path: warpgate-web/dist
+      - name: Setup
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config python3-cryptography
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
+      - name: Test the workspace
+        run: cargo test --workspace --all-features --locked
+
+  db-tests:
+    # The migrations and the core on PostgreSQL and MySQL. Each test makes a database of its own and
+    # several run at once, so the servers get a max_connections well above the default. Started with
+    # `docker run` because a service container cannot take server flags.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: db-tests
+      - name: Setup
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+          mkdir -p warpgate-web/dist
+      - name: Start PostgreSQL and MySQL
+        run: |
+          docker run -d --name wg-pg --network host -e POSTGRES_PASSWORD=wgtest postgres:17-alpine -c max_connections=1000
+          docker run -d --name wg-my --network host -e MYSQL_ROOT_PASSWORD=wgtest mysql:8.4 --max-connections=1000
+          for i in $(seq 1 60); do
+            docker exec wg-pg pg_isready -U postgres -h 127.0.0.1 && break; sleep 2
+          done
+          for i in $(seq 1 90); do
+            docker exec wg-my mysqladmin ping -h 127.0.0.1 -pwgtest --silent && break; sleep 2
+          done
+          docker exec wg-pg psql -U postgres -tAc 'show max_connections'
+      - name: Test the migrations and the core on every database
+        env:
+          WARPGATE_TEST_POSTGRES_URL: postgres://postgres:wgtest@127.0.0.1:5432/postgres
+          WARPGATE_TEST_MYSQL_URL: mysql://root:wgtest@127.0.0.1:3306/mysql
+          WARPGATE_REQUIRE_DB_TESTS: "1"
+        run: cargo test --locked --all-features -p warpgate-db-migrations -p warpgate-core -p warpgate-protocol-winrm
+      - name: Stop the databases
+        if: always()
+        run: docker rm -f wg-pg wg-my
+
+  chart:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: azure/setup-helm@v5.1.0
+      - name: Lint and render
+        run: |
+          helm lint helm/warpgate --strict
+          helm lint helm/warpgate --strict -f helm/ci/winrm-values.yaml
+          helm template wg helm/warpgate > /dev/null
+          helm template wg helm/warpgate -f helm/ci/winrm-values.yaml | grep -q 'name: winrm-http'
