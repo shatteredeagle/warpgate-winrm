@@ -29,6 +29,19 @@
         protocolPortString,
     } from 'common/protocols'
     import {
+        makeAnsibleInventory,
+        makeAnsibleKerberosInventory,
+        makeExamplePowerShellKerberosCommand,
+        makeExamplePowerShellKerberosSession,
+        makeExamplePowerShellSession,
+        makeExamplePowerShellUriSession,
+        makeExampleWinrsCommand,
+        makePypsrpKerberosSnippet,
+        makePypsrpSnippet,
+        makePywinrmKerberosSnippet,
+        makePywinrmSnippet,
+    } from 'common/protocols.winrm'
+    import {
         api,
         type ExistingCertificateCredential,
         type SsoKubernetesConfigDescription,
@@ -200,8 +213,11 @@
     let oidcKubeconfig = $derived(makeOidcKubeconfig(opts))
     let exampleKubectlCommand = $derived(makeExampleKubectlCommand(opts))
 
+    const winrmAllowBasicCommand =
+        'winrm set winrm/config/client/auth @{Basic="true"}'
+
     function protocolEndpoint(
-        protocol: 'ssh' | 'mysql' | 'postgres' | 'rdp' | 'vnc',
+        protocol: 'ssh' | 'mysql' | 'postgres' | 'rdp' | 'vnc' | 'winrm',
     ) {
         return `${protocolHost(opts, protocol)}:${protocolPortString(opts, protocol)}`
     }
@@ -542,4 +558,125 @@
 {#if targetKind === TargetKind.Vnc}
     <CopyableTextArea label="VNC endpoint" value={protocolEndpoint('vnc')} />
     <CopyableTextArea label="VNC username" value={commonSelectorUsername} />
+{/if}
+
+{#if targetKind === TargetKind.WinRm}
+    <CopyableTextArea
+        label="PowerShell session with a password (user:target username)"
+        value={makeExamplePowerShellSession(opts)}
+    />
+    <InfoBox class="mt-3">
+        Connect to Warpgate's WinRM listener over HTTPS (port
+        <code>{protocolPortString(opts, 'winrm')}</code>) by its DNS name, not
+        by IP address. The commands verify the listener's certificate, so the
+        listener needs a certificate that the client trusts and that is issued
+        for the host name you connect to. Password logins use Basic
+        authentication, which Windows clients must allow (<code
+            >{winrmAllowBasicCommand}</code
+        >). If your administrator has enabled the plain HTTP listener, it
+        accepts Kerberos and Negotiate with message encryption, and refuses
+        Basic.
+    </InfoBox>
+    {#if !ticketSecret}
+        <CopyableTextArea
+            label="PowerShell session with Kerberos (target selected by URL path)"
+            value={makeExamplePowerShellKerberosSession(opts)}
+        />
+        <InfoBox class="mt-3">
+            A Kerberos login uses a ticket for the Warpgate host name and
+            selects the target in the URL path. Use the Kerberos principal that
+            is linked to your Warpgate user; leave out
+            <code>-Credential</code> to use the ticket of the logged-in Windows
+            user. A client that falls back to NTLM is refused.
+        </InfoBox>
+    {/if}
+    <CollapsibleBlock
+        label="Self-signed certificate (lab only)"
+        persistKey="connectionInstructionsWinrmSelfSignedOpen"
+    >
+        <div class="mt-3">
+            <div class="alert alert-warning">
+                These commands switch certificate checking off. Your Warpgate
+                password is then sent to whatever answers on the network, so use
+                them only on a network you control and replace the listener's
+                certificate with a trusted one as soon as possible.
+            </div>
+            <CopyableTextArea
+                label="PowerShell session (-SkipCACheck -SkipCNCheck)"
+                value={makeExamplePowerShellSession(opts, true)}
+            />
+            <CopyableTextArea
+                label="PowerShell session (target selected by URL path)"
+                value={makeExamplePowerShellUriSession(opts, true)}
+            />
+            {#if !ticketSecret}
+                <CopyableTextArea
+                    label="PowerShell session with Kerberos"
+                    value={makeExamplePowerShellKerberosSession(opts, true)}
+                />
+            {/if}
+            <CopyableTextArea
+                label="Ansible inventory"
+                value={makeAnsibleInventory(opts, true)}
+            />
+            <CopyableTextArea
+                label="pywinrm"
+                value={makePywinrmSnippet(opts, true)}
+            />
+            <CopyableTextArea
+                label="pypsrp"
+                value={makePypsrpSnippet(opts, true)}
+            />
+        </div>
+    </CollapsibleBlock>
+    <CollapsibleBlock
+        label="Advanced"
+        persistKey="connectionInstructionsAdvancedOpen"
+    >
+        <div class="mt-3">
+            <CopyableTextArea
+                label="PowerShell session (target selected by URL path)"
+                value={makeExamplePowerShellUriSession(opts)}
+            />
+            <CopyableTextArea
+                label="Ansible inventory"
+                value={makeAnsibleInventory(opts)}
+            />
+            <CopyableTextArea
+                label="pywinrm"
+                value={makePywinrmSnippet(opts)}
+            />
+            <CopyableTextArea label="pypsrp" value={makePypsrpSnippet(opts)} />
+            {#if !ticketSecret}
+                <CopyableTextArea
+                    label="PowerShell command with Kerberos"
+                    value={makeExamplePowerShellKerberosCommand(opts)}
+                />
+                <CopyableTextArea
+                    label="winrs command (Kerberos)"
+                    value={makeExampleWinrsCommand(opts)}
+                />
+                <CopyableTextArea
+                    label="Ansible inventory (Kerberos, run kinit first)"
+                    value={makeAnsibleKerberosInventory(opts)}
+                />
+                <CopyableTextArea
+                    label="pywinrm (Kerberos, run kinit first)"
+                    value={makePywinrmKerberosSnippet(opts)}
+                />
+                <CopyableTextArea
+                    label="pypsrp (Kerberos, run kinit first)"
+                    value={makePypsrpKerberosSnippet(opts)}
+                />
+            {/if}
+            <CopyableTextArea
+                label="WinRM endpoint"
+                value={protocolEndpoint('winrm')}
+            />
+            <CopyableTextArea
+                label="WinRM username"
+                value={commonSelectorUsername}
+            />
+        </div>
+    </CollapsibleBlock>
 {/if}

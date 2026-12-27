@@ -98,6 +98,23 @@ export async function fetchNdjson<T>(url: string): Promise<T[]> {
         .filter((item): item is T => item !== null)
 }
 
+// One JSON line of an NDJSON file, by the byte range an index line gives for
+// it. A live recording answers 416 until the line is flushed
+export async function fetchRangedLine<T>(
+    url: string,
+    offset: number,
+    length: number,
+): Promise<T> {
+    const response = await fetch(url, {
+        headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+    })
+    // A 200 means the server ignored the range and sent the whole file
+    if (response.status !== 206) {
+        throw new Error(`${response.status} ${response.statusText}`)
+    }
+    return JSON.parse(await response.text()) as T
+}
+
 function parseItem<T>(line: string): T | null {
     try {
         return JSON.parse(line) as T

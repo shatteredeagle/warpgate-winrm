@@ -170,6 +170,13 @@ export const possibleCredentials: Record<string, Set<CredentialKind>> = {
         CredentialKind.Totp,
         CredentialKind.WebUserApproval,
     ]),
+    // Password (HTTP Basic over TLS) or Kerberos principal; web approval is
+    // gathered in the browser.
+    winrm: new Set([
+        CredentialKind.Password,
+        CredentialKind.KerberosPrincipal,
+        CredentialKind.WebUserApproval,
+    ]),
 }
 
 export function abbreviatePublicKey(key: string): string {
@@ -318,6 +325,7 @@ export const PROTOCOL_PROPERTIES: Record<string, ProtocolProperties> = {
     Kubernetes: { sessionsCanBeClosed: false },
     VNC: { sessionsCanBeClosed: true },
     RDP: { sessionsCanBeClosed: true },
+    WinRM: { sessionsCanBeClosed: true },
 }
 
 export type ProtocolID =
@@ -328,6 +336,7 @@ export type ProtocolID =
     | 'kubernetes'
     | 'vnc'
     | 'rdp'
+    | 'winrm'
 
 // Get effective possible credentials for a protocol, considering global SSH auth settings
 export function getEffectivePossibleCredentials(

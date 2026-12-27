@@ -55,6 +55,16 @@ export type RecordingMetadata =
           path: string
       }
     | {
+          type: 'winrm'
+      }
+    | {
+          type: 'winrm-powershell'
+          shell_id: string
+          resource_uri: string
+          /** Another node, or an earlier run, saw the start of the shell */
+          partial?: boolean
+      }
+    | {
           type: 'desktop'
           protocol: string
           target: string
@@ -96,6 +106,17 @@ export function recordingMetadataToFieldSet(
         case 'ssh-forwarded-socket':
             fieldSets.push(['Path', metadata.path])
             break
+        case 'winrm-powershell':
+            fieldSets.push(['Shell', metadata.shell_id])
+            fieldSets.push(['Resource', metadata.resource_uri])
+            if (metadata.partial) {
+                fieldSets.push([
+                    'Partial',
+                    'Starts after the shell was created',
+                ])
+            }
+            break
+        case 'winrm':
         case 'desktop':
             break
     }
@@ -124,6 +145,12 @@ export function recordingTypeLabel(recording: Recording): string {
             return 'Remote TCP forward'
         case 'ssh-forwarded-socket':
             return 'Remote UNIX socket forward'
+        case 'winrm':
+            return 'WinRM session'
+        case 'winrm-powershell':
+            return metadata.partial
+                ? 'PowerShell session (partial)'
+                : 'PowerShell session'
         case 'desktop':
             return 'Desktop session'
     }
@@ -152,6 +179,10 @@ export function recordingTypeIcon(recording: Recording): IconDefinition {
             return faArrowRightArrowLeft
         case 'ssh-forwarded-socket':
             return faArrowRightArrowLeft
+        case 'winrm':
+            return faList
+        case 'winrm-powershell':
+            return faTerminal
         case 'desktop':
             return faDesktop
     }

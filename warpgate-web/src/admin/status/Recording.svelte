@@ -6,6 +6,7 @@
     import DelayedSpinner from 'common/DelayedSpinner.svelte'
     import { stringifyError } from 'common/errors'
     import KubernetesRecording from './KubernetesRecording.svelte'
+    import WinRmRecording from './WinRmRecording.svelte'
 
     interface Props {
         params: { id: string }
@@ -59,4 +60,7 @@
 {/if}
 {#if recording?.kind === RecordingKind.Kubernetes}
     <KubernetesRecording {recording} />
+{/if}
+{#if recording?.kind === RecordingKind.WinRm}
+    <WinRmRecording {recording} />
 {/if}
