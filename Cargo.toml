@@ -33,6 +33,7 @@ members = [
     "warpgate-web-desktop",
     "warpgate-web-ssh",
     "warpgate-winrm-soap",
+    "warpgate-winrm-seal",
     "warpgate-kdc-client",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
