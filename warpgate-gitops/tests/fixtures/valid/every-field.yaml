@@ -261,3 +261,42 @@ spec:
       auth:
         kind: password
         password: secret://vault/kv/rdp#password
+---
+apiVersion: warpgate/v1
+kind: Target
+metadata:
+  name: winrm
+spec:
+  options:
+    winrm:
+      host: winrm.internal
+      port: 5986
+      tls:
+        mode: required
+        verify: false
+        crypto_level: post_quantum_only
+      username: Administrator
+      domain: CORP
+      auth:
+        kind: negotiate
+        password: secret://vault/kv/winrm#password
+        kdc_url: tcp://dc.corp:88
+---
+apiVersion: warpgate/v1
+kind: Target
+metadata:
+  name: winrm-ask
+spec:
+  options:
+    winrm:
+      host: winrm.internal
+      port: 5986
+      tls:
+        mode: required
+        verify: true
+        crypto_level: normal
+      username: svc-admin
+      auth:
+        kind: ask_at_connect
+        protocol: basic
+        ttl_minutes: 60

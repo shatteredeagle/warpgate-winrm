@@ -681,6 +681,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                 postgres,
                 vnc,
                 rdp,
+                winrm,
             } = req;
 
             for (protocol, required) in [
@@ -691,6 +692,7 @@ impl ConfigProvider for DatabaseConfigProvider {
                 (Protocol::Postgres, postgres),
                 (Protocol::Vnc, vnc),
                 (Protocol::Rdp, rdp),
+                (Protocol::WinRm, winrm),
             ] {
                 if let Some(required) = required {
                     policy

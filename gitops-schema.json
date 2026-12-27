@@ -687,6 +687,18 @@
             "rdp"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "winrm": {
+              "$ref": "#/$defs/TargetWinRmOptions"
+            }
+          },
+          "required": [
+            "winrm"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -982,6 +994,55 @@
       "type": "object",
       "unevaluatedProperties": false
     },
+    "TargetWinRmOptions": {
+      "properties": {
+        "allow_wmi": {
+          "default": false,
+          "description": "Let WMI/CIM and other WS-Man requests that are not about shells\n(`.../wsman/1/wmi/root/cimv2/...`, `Get-CimInstance -ComputerName`,\n`wmic /node`) through to the target. Off by default: such requests can\nrun code (`Win32_Process.Create`) and read the whole machine, and\nWarpgate does not decode them. Each one that is let through is audited\n(`WinRmNonShellRequestAllowed1`). Listing or reading shells stays\nrefused either way.",
+          "type": "boolean"
+        },
+        "auth": {
+          "$ref": "#/$defs/WinRmTargetAuth",
+          "default": {
+            "kind": "basic",
+            "password": ""
+          }
+        },
+        "domain": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "default": "",
+          "type": "string"
+        },
+        "port": {
+          "default": 5986,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tls": {
+          "$ref": "#/$defs/Tls",
+          "default": {
+            "crypto_level": "normal",
+            "mode": "preferred",
+            "verify": true
+          },
+          "description": "TLS toward the target's WinRM service (5986). Verification is\ncontrolled by `tls.verify`; WinRM hosts commonly use self-signed certificates."
+        },
+        "username": {
+          "default": "root",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false
+    },
     "Tls": {
       "properties": {
         "ca": {
@@ -1068,6 +1129,128 @@
       "properties": {
         "password": {
           "$ref": "#/$defs/MaybeSecretRef"
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "type": "object"
+    },
+    "WinRmAskProtocol": {
+      "description": "Upstream protocol of an ask-at-connect target",
+      "oneOf": [
+        {
+          "enum": [
+            "basic"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "negotiate",
+          "description": "Not usable yet: refused when the target is saved",
+          "type": "string"
+        }
+      ]
+    },
+    "WinRmTargetAuth": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/WinRmTargetBasicAuth",
+          "description": "HTTP Basic over TLS. The target must allow Basic (it is off by default).",
+          "properties": {
+            "kind": {
+              "const": "basic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "$ref": "#/$defs/WinRmTargetNegotiateAuth",
+          "description": "SPNEGO. Works over TLS (5986) and over plain HTTP (5985), where every\nmessage is encrypted with the negotiated session key.",
+          "properties": {
+            "kind": {
+              "const": "negotiate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "additionalProperties": false,
+          "description": "No account password is stored anywhere. The user supplies it when they\nstart a connection, and Warpgate keeps it in memory only, for the\nsession and at most `ttl_minutes`.",
+          "properties": {
+            "kind": {
+              "const": "ask_at_connect",
+              "type": "string"
+            },
+            "protocol": {
+              "$ref": "#/$defs/WinRmAskProtocol",
+              "default": "basic"
+            },
+            "ttl_minutes": {
+              "default": 240,
+              "description": "How long a supplied password is kept, counted from the moment it was\nsupplied. The session ending wipes it earlier.",
+              "format": "uint32",
+              "maximum": 720,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WinRmTargetBasicAuth": {
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/MaybeSecretRef"
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "type": "object"
+    },
+    "WinRmTargetNegotiateAuth": {
+      "properties": {
+        "allow_ntlm_fallback": {
+          "default": false,
+          "description": "With a KDC URL set: let Negotiate fall back to NTLM when Kerberos\nfails. Off by default: the KDC's error answers are not authenticated,\nso whoever can disturb the KDC traffic could push the connection to\nNTLM and obtain a crackable or relayable proof of the stored account.\nWithout a KDC URL Negotiate uses NTLM anyway.",
+          "type": "boolean"
+        },
+        "kdc_url": {
+          "default": null,
+          "description": "Kerberos KDC: `tcp://dc:88`, `udp://dc:88` or a KDC proxy `https://`\nURL. When set, Negotiate uses Kerberos only, and NTLM only when\n`allow_ntlm_fallback` is on: an unreachable KDC fails the connection\notherwise. When empty, Negotiate uses NTLM.",
+          "maxLength": 2048,
+          "pattern": "^$|^(tcp|udp|https?)://.+",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "$ref": "#/$defs/MaybeSecretRef"
+        },
+        "spn_host": {
+          "default": null,
+          "description": "The host name Kerberos builds the service name `HTTP/<name>` from when\nit differs from `host` (an IP address, a forwarded port or a name that\nonly the KDC knows). Empty means `host`.",
+          "maxLength": 253,
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

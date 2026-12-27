@@ -25,6 +25,9 @@ pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig
     }
 
     check_and_migrate_config(&mut store);
+    for message in drop_removed_winrm_keys(&mut store) {
+        emit_config_warning(message);
+    }
 
     // Deserialize via serde_ignored so that unknown / misplaced keys are
     // surfaced instead of silently dropped. Warpgate's config structs do not
@@ -45,6 +48,12 @@ pub fn load_config(params: &GlobalParams, secure: bool) -> Result<WarpgateConfig
     let config = WarpgateConfig { store };
 
     info!("Using config: {:?}", params.config_path());
+    // The warning is for a running instance that keeps its old config when a
+    // reload fails
+    if let Err(message) = config.check() {
+        emit_config_warning(format!("{message}. The config was NOT loaded."));
+        anyhow::bail!(message);
+    }
     config.validate();
     Ok(config)
 }
@@ -63,6 +72,96 @@ fn deserialize_store_collecting_ignored(
         |path| ignored.push(path.to_string()),
     )?;
     Ok((store, ignored))
+}
+
+/// WinRM keys that older config files set and that are not read any more, with
+/// what replaced them. Such a key used to change behaviour, so it is reported
+/// by name (and dropped, so that it is not also reported as a typo).
+const REMOVED_WINRM_KEYS: &[(&[&str], &str)] = &[
+    (
+        &["max_request_body_bytes"],
+        "the request size limit is fixed (1 MiB)",
+    ),
+    (
+        &["max_connections_per_session"],
+        "the connection limits are fixed",
+    ),
+    (
+        &["max_connections_per_user"],
+        "the connection limits are fixed",
+    ),
+    (
+        &["max_pre_auth_connections_per_source"],
+        "WinRM listeners accept at least 256 unauthenticated connections per source",
+    ),
+    (
+        &["max_concurrent_auth_per_address"],
+        "the limit of concurrent password checks is fixed",
+    ),
+    (
+        &["memory_budget_bytes"],
+        "WinRM has no memory budget: one answer is held up to a fixed 4 MiB",
+    ),
+    (
+        &["memory_budget_per_user_bytes"],
+        "WinRM has no memory budget: one answer is held up to a fixed 4 MiB",
+    ),
+    (
+        &["fail_on_recording_error"],
+        "a session whose recording fails always ends",
+    ),
+    (
+        &["cleanup_shells_on"],
+        "it is now the WinRM setting 'Shell cleanup' (Config > WinRM)",
+    ),
+    (
+        &["audit"],
+        "`audit.command_text` is now the WinRM setting 'Command text in the audit log' (Config > WinRM)",
+    ),
+    (
+        &["kerberos", "auto_map_username"],
+        "it is now the WinRM setting 'Map Kerberos principals to users automatically' (Config > WinRM)",
+    ),
+    (
+        &["kerberos", "limits"],
+        "the Kerberos login limits are fixed",
+    ),
+    (
+        &["kerberos", "allow_ntlm"],
+        "it never had an effect: NTLM logins are always refused",
+    ),
+];
+
+/// Drops the WinRM keys of [`REMOVED_WINRM_KEYS`] that the file still sets and
+/// returns one warning per key. Only a warning: the rest of the file loads.
+fn drop_removed_winrm_keys(store: &mut yaml_serde::Value) -> Vec<String> {
+    use yaml_serde::Value;
+    let mut warnings = vec![];
+    let Some(Value::Mapping(winrm)) = store
+        .as_mapping_mut()
+        .and_then(|map| map.get_mut(Value::String("winrm".into())))
+    else {
+        return warnings;
+    };
+    for (path, replacement) in REMOVED_WINRM_KEYS {
+        let [parents @ .., last] = *path else {
+            continue;
+        };
+        let mut section = Some(&mut *winrm);
+        for parent in parents {
+            section = match section.and_then(|map| map.get_mut(Value::String((*parent).into()))) {
+                Some(Value::Mapping(next)) => Some(next),
+                _ => None,
+            };
+        }
+        if section.is_some_and(|map| map.remove(Value::String((*last).into())).is_some()) {
+            warnings.push(format!(
+                "`winrm.{}` is no longer read from the config file: {replacement}",
+                path.join(".")
+            ));
+        }
+    }
+    warnings
 }
 
 fn check_and_migrate_config(store: &mut yaml_serde::Value) {
@@ -198,6 +297,41 @@ mod tests {
     fn parse(yaml: &str) -> (WarpgateConfigStore, Vec<String>) {
         let value: yaml_serde::Value = yaml_serde::from_str(yaml).unwrap();
         deserialize_store_collecting_ignored(value).unwrap()
+    }
+
+    #[test]
+    fn removed_winrm_keys_are_reported_once_each_and_not_as_typos() {
+        let mut value: yaml_serde::Value = yaml_serde::from_str(
+            "winrm:\n  enable: true\n  max_connections_per_user: 3\n  fail_on_recording_error: false\n  cleanup_shells_on: [kill]\n  audit:\n    command_text: full\n  kerberos:\n    auto_map_username: true\n    allow_ntlm: true\n    limits:\n      logins_per_minute: 5\n    require_pac: false\n",
+        )
+        .unwrap();
+        let warnings = drop_removed_winrm_keys(&mut value);
+        assert_eq!(warnings.len(), 7, "{warnings:#?}");
+        for key in [
+            "winrm.max_connections_per_user",
+            "winrm.fail_on_recording_error",
+            "winrm.cleanup_shells_on",
+            "winrm.audit",
+            "winrm.kerberos.auto_map_username",
+            "winrm.kerberos.limits",
+            "winrm.kerberos.allow_ntlm",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(&format!("`{key}`"))),
+                "{key}: {warnings:#?}"
+            );
+        }
+        // the rest of the file still loads, and nothing is left to be reported as a typo
+        let (store, ignored) = deserialize_store_collecting_ignored(value).unwrap();
+        assert!(store.winrm.enable && !store.winrm.kerberos.require_pac);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn a_config_without_removed_keys_has_nothing_to_report() {
+        let mut value: yaml_serde::Value =
+            yaml_serde::from_str("winrm:\n  enable: true\n  session_max_age: 1h\n").unwrap();
+        assert!(drop_removed_winrm_keys(&mut value).is_empty());
     }
 
     #[test]

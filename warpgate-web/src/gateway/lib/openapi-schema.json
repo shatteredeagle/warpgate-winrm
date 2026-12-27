@@ -1860,7 +1860,8 @@
           "Certificate",
           "Totp",
           "Sso",
-          "WebUserApproval"
+          "WebUserApproval",
+          "KerberosPrincipal"
         ]
       },
       "CredentialsState": {
@@ -1872,6 +1873,7 @@
           "public_keys",
           "certificates",
           "sso",
+          "kerberos",
           "credential_policy",
           "ldap_linked",
           "password_policy"
@@ -2058,6 +2060,9 @@
             "type": "string"
           },
           "rdp": {
+            "type": "string"
+          },
+          "winrm": {
             "type": "string"
           }
         }
@@ -2503,6 +2508,10 @@
           "rdp": {
             "type": "integer",
             "format": "uint16"
+          },
+          "winrm": {
+            "type": "integer",
+            "format": "uint16"
           }
         }
       },
@@ -2640,7 +2649,8 @@
           "Ssh",
           "Postgres",
           "Vnc",
-          "Rdp"
+          "Rdp",
+          "WinRm"
         ]
       },
       "TargetSnapshot": {
@@ -2897,6 +2907,12 @@
             }
           },
           "rdp": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialKind"
+            }
+          },
+          "winrm": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CredentialKind"

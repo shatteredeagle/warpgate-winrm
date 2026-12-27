@@ -2394,9 +2394,8 @@ impl ServerSession {
                     MethodKind::KeyboardInteractive
                 }
                 CredentialKind::PublicKey => MethodKind::PublicKey,
-                CredentialKind::Certificate => {
-                    // Certificate authentication is not supported for SSH protocol
-                    // This credential type is primarily for Kubernetes
+                CredentialKind::Certificate | CredentialKind::KerberosPrincipal => {
+                    // Certificates are for Kubernetes and Kerberos principals for WinRM
                     continue;
                 }
             };

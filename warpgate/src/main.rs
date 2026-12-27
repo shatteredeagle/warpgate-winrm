@@ -103,6 +103,10 @@ pub(crate) struct UnattendedSetupArgs {
     #[clap(long)]
     pub(crate) rdp_port: Option<u16>,
 
+    /// Enable WinRM and set port
+    #[clap(long)]
+    pub(crate) winrm_port: Option<u16>,
+
     /// Enable session recording
     #[clap(long)]
     pub(crate) record_sessions: bool,
