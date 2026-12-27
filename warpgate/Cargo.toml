@@ -76,6 +76,8 @@ postgres = ["warpgate-core/postgres"]
 mysql = ["warpgate-core/mysql"]
 sqlite = ["warpgate-core/sqlite"]
 rdp-openssl-tls = ["warpgate-protocol-rdp/openssl-tls"]
+# overwrite every freed block with zeros (see src/zero_on_free.rs)
+zero-on-free = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sd-notify = { version = "0.5", default-features = false }
