@@ -230,9 +230,23 @@ impl DatabaseConfigProvider {
         targets: impl IntoIterator<Item = entities::Target::Model>,
     ) -> Result<C, WarpgateError> {
         let policy = self.post_quantum_policy.get().await?;
+        // A WinRM row whose stored options no longer decode (for example one written
+        // in an options format that has since changed) is left out so it cannot keep
+        // the other targets from being listed or connected to. Any other kind
+        // fails the whole call as upstream does.
         targets
             .into_iter()
-            .map(|target| connectable_target(target, &policy))
+            .filter_map(|target| {
+                let name = target.name.clone();
+                let tolerated = matches!(target.kind, entities::Target::TargetKind::WinRm);
+                match connectable_target(target, &policy) {
+                    Err(error) if tolerated => {
+                        warn!(%name, %error, "Skipping a WinRM target that cannot be read");
+                        None
+                    }
+                    other => Some(other),
+                }
+            })
             .collect()
     }
 
@@ -2080,5 +2094,96 @@ mod tests {
         assert!(!active().await.contains_key("wg-prod"));
         grant_by_hand("wg-prod").await;
         assert_eq!(active().await["wg-prod"], Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_target_that_cannot_be_read_is_left_out_of_the_list() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        for (name, kind, options) in [
+            (
+                "web",
+                entities::Target::TargetKind::Ssh,
+                serde_json::json!({"ssh": {"host": "h"}}),
+            ),
+            (
+                "old-winrm",
+                entities::Target::TargetKind::WinRm,
+                serde_json::json!({
+                    "winrm": {"host": "h", "auth": {"kind": "password", "password": ""}},
+                }),
+            ),
+        ] {
+            entities::Target::ActiveModel {
+                id: Set(TargetId(Uuid::new_v4())),
+                name: Set(name.into()),
+                description: Set(String::new()),
+                kind: Set(kind),
+                options: Set(options),
+                ticket_requests_disabled: Set(false),
+                ticket_require_approval: Set(false),
+                require_approval: Set(false),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        let provider = DatabaseConfigProvider::new(
+            &db,
+            Arc::new(CachedParameter::every(
+                std::time::Duration::ZERO,
+                db.clone(),
+                |_| Box::pin(async { Ok(PostQuantumPolicy::default()) }),
+            )),
+        );
+        let names: Vec<_> = provider
+            .list_targets()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|target| target.name)
+            .collect();
+        assert_eq!(names, ["web"]);
+        assert!(
+            provider
+                .get_target_by_name("old-winrm")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_target_of_another_protocol_fails_the_list() {
+        set_config_migration_values(ConfigMigrationValues::default());
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        migrate_database(&db).await.unwrap();
+        entities::Target::ActiveModel {
+            id: Set(TargetId(Uuid::new_v4())),
+            name: Set("broken-ssh".into()),
+            description: Set(String::new()),
+            kind: Set(entities::Target::TargetKind::Ssh),
+            options: Set(serde_json::json!({"ssh": {"host": 5}})),
+            ticket_requests_disabled: Set(false),
+            ticket_require_approval: Set(false),
+            require_approval: Set(false),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let provider = DatabaseConfigProvider::new(
+            &db,
+            Arc::new(CachedParameter::every(
+                std::time::Duration::ZERO,
+                db.clone(),
+                |_| Box::pin(async { Ok(PostQuantumPolicy::default()) }),
+            )),
+        );
+        assert!(provider.list_targets().await.is_err());
     }
 }

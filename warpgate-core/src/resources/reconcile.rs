@@ -4,6 +4,7 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, TransactionSession,
     TransactionTrait,
 };
+use tracing::warn;
 use uuid::Uuid;
 use warpgate_common::{
     ProviderId, RoleId, RowId, SSHTargetAuth, SecretResolver, SshClientKeyId, StoredSecrets,
@@ -49,14 +50,19 @@ pub async fn load_current<C: ConnectionTrait>(db: &C) -> Result<Current, Warpgat
         keys: keys.iter().map(|k| (k.id, k.label.clone())).collect(),
         targets: models.iter().map(|t| (t.id, t.name.clone())).collect(),
     };
+    // A row that no longer decodes cannot be planned against. It is left out
+    // with a warning, and its name stays taken.
     let targets = models
         .into_iter()
-        .map(|model| {
-            let target = TargetConfig::try_from(model)?;
+        .filter_map(|model| {
+            let name = model.name.clone();
+            let target = TargetConfig::try_from(model)
+                .inspect_err(|error| warn!(%name, %error, "Skipping a target that cannot be read"))
+                .ok()?;
             let roles = target_roles.remove(&target.id).unwrap_or_default();
-            Ok(targets::row(target, roles, &names))
+            Some(targets::row(target, roles, &names))
         })
-        .collect::<Result<_, WarpgateError>>()?;
+        .collect();
 
     Ok(Current {
         groups: groups.into_iter().map(target_groups::row).collect(),
