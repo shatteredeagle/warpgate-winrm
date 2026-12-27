@@ -14,6 +14,12 @@ spec:
   loadBalancerSourceRanges:
     {{- toYaml .Values.service.loadBalancerSourceRanges | nindent 4 }}
   {{- end }}
+  {{- with .Values.service.sessionAffinity }}
+  sessionAffinity: {{ . }}
+  {{- end }}
+  {{- if and .Values.service.externalTrafficPolicy (has .Values.service.type (list "LoadBalancer" "NodePort")) }}
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
   ports:
     {{- with .Values.service.ports.ssh }}
     {{- if ne (int .) 0 }}
@@ -69,6 +75,22 @@ spec:
       targetPort: vnc
       protocol: TCP
       name: vnc
+    {{- end }}
+    {{- end }}
+    {{- with .Values.service.ports.winrm }}
+    {{- if ne (int .) 0 }}
+    - port: {{ . }}
+      targetPort: winrm
+      protocol: TCP
+      name: winrm
+    {{- end }}
+    {{- end }}
+    {{- with .Values.service.ports.winrmHttp }}
+    {{- if ne (int .) 0 }}
+    - port: {{ . }}
+      targetPort: winrm-http
+      protocol: TCP
+      name: winrm-http
     {{- end }}
     {{- end }}
   selector:
