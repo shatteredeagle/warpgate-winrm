@@ -99,6 +99,11 @@ impl PostgresClient {
                 }
                 TlsMode::Preferred => {
                     if response == pgwire::messages::response::SslResponse::Refuse {
+                        // A pinned certificate is there to rule out an interceptor, who needs
+                        // no certificate to refuse TLS
+                        if !target.tls.pinned_sha256.is_empty() {
+                            return Err(PostgresError::TlsNotSupported);
+                        }
                         warn!("TLS not supported by target");
                     }
                 }

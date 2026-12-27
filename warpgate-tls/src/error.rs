@@ -15,6 +15,8 @@ pub enum RustlsSetupError {
     NoKeys,
     #[error("certificate and private key do not match")]
     MismatchedCertificateAndKey,
+    #[error("invalid pinned certificate fingerprint: {0}")]
+    InvalidPin(String),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("PKI: {0}")]
