@@ -2,6 +2,7 @@
 mod commands;
 mod config;
 mod listener_supervisor;
+mod log_escape;
 mod logging;
 
 use std::net::IpAddr;

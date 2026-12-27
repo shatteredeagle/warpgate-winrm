@@ -16,6 +16,16 @@ impl SerializedRecordValues {
         Self(HashMap::new())
     }
 
+    /// Escapes control and bidirectional characters in every value, for the
+    /// sinks that print or forward the values as text lines.
+    pub fn escape_control_chars(&mut self) {
+        for value in self.0.values_mut() {
+            if let std::borrow::Cow::Owned(escaped) = super::escape::escape_control_chars(value) {
+                *value = escaped;
+            }
+        }
+    }
+
     pub fn into_values(self) -> SerializedRecordValuesInner {
         self.0
     }

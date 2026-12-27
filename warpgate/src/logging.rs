@@ -14,6 +14,7 @@ use warpgate_core::logging::make_socket_logger_layer;
 use warpgate_core::logging::{make_database_logger_layer, make_json_console_logger_layer};
 
 use crate::Cli;
+use crate::log_escape::EscapingFields;
 
 pub async fn init_logging(config: Option<&WarpgateConfig>, cli: &Cli) -> Result<()> {
     if std::env::var("RUST_LOG").is_err() {
@@ -81,6 +82,7 @@ pub async fn init_logging(config: Option<&WarpgateConfig>, cli: &Cli) -> Result<
                 tracing_subscriber::fmt::layer()
                     .with_writer(std::io::stderr)
                     .with_ansi(enable_colors)
+                    .fmt_fields(EscapingFields)
                     .with_timer(OffsetTime::new(
                         offset,
                         #[allow(clippy::unwrap_used)]
@@ -99,6 +101,7 @@ pub async fn init_logging(config: Option<&WarpgateConfig>, cli: &Cli) -> Result<
         (log_format == LogFormat::Text && console::user_attended()).then(|| {
             tracing_subscriber::fmt::layer()
                 .with_writer(std::io::stderr)
+                .fmt_fields(EscapingFields)
                 .compact()
                 .with_ansi(enable_colors)
                 .with_target(false)
