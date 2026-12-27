@@ -431,13 +431,22 @@ impl LoginProtectionService {
         let cooldown =
             time::Duration::seconds(i64::from(config.ip_rate_limit.cooldown_reset_seconds));
         let block_count = match &existing {
+            // A failed login that is recorded while the block it would cause is already in
+            // force was in flight when the block began (a batch of parallel logins from one
+            // host, or a node whose cache lagged). The block already answers for it: new
+            // attempts are refused at the door and cannot get here, so escalating again would
+            // turn one burst of failures into a maximum-length block
+            Some(e) if e.expires_at > now && now - e.last_attempt_at <= cooldown => e.block_count,
             Some(e) if now - e.last_attempt_at <= cooldown => e.block_count + 1,
             _ => 1,
         };
 
         let block_duration = calculate_block_duration(block_count as u32, &config.ip_rate_limit);
-        let expires_at =
-            now + time::Duration::try_from(block_duration).unwrap_or(time::Duration::ZERO);
+        let expires_at = match &existing {
+            // an attempt in flight does not extend the block either
+            Some(e) if e.expires_at > now && block_count == e.block_count => e.expires_at,
+            _ => now + time::Duration::try_from(block_duration).unwrap_or(time::Duration::ZERO),
+        };
         let reason = format!(
             "Exceeded {} failed login attempts (block #{block_count})",
             config.ip_rate_limit.max_attempts
@@ -887,6 +896,45 @@ mod db_tests {
             Err(WarpgateError::LoginRefused(LoginRefusal::IpBlocked))
         ));
         assert!(allowed("10.0.0.2").await.is_ok());
+    }
+
+    /// A client that starts 32 logins at once, all with a wrong password, has 32 failures in
+    /// flight when the fifth makes the block. The rest used to escalate the block with every
+    /// failure, to the 24 h maximum, from one burst.
+    #[tokio::test]
+    async fn a_burst_of_failures_in_flight_is_one_block() {
+        let lp = service(5).await;
+        for _ in 0..32 {
+            fail(&lp, "10.0.0.7", "victim").await;
+        }
+        let block = IpBlock::Entity::find().one(&lp.db).await.unwrap().unwrap();
+        assert_eq!(block.block_count, 1);
+        let first_expiry = block.expires_at;
+
+        // once the block has run out, failures that follow within the cooldown do escalate
+        let mut config = LoginProtectionService::read_config(&lp.db).await.unwrap();
+        config.ip_rate_limit.max_attempts = 1;
+        let after = first_expiry + time::Duration::seconds(1);
+        let again = LoginProtectionService::create_or_update_ip_block(
+            &lp.db,
+            &"10.0.0.7".parse().unwrap(),
+            after,
+            &config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.block_count, 2);
+        // and a straggler during that second block does not
+        let straggler = LoginProtectionService::create_or_update_ip_block(
+            &lp.db,
+            &"10.0.0.7".parse().unwrap(),
+            after + time::Duration::seconds(1),
+            &config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(straggler.block_count, 2);
+        assert_eq!(straggler.expires_at, again.expires_at);
     }
 
     #[tokio::test]
