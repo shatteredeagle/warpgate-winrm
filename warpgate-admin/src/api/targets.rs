@@ -64,6 +64,12 @@ impl ListApi {
         }
 
         let all_targets = targets.all(db).await.map_err(WarpgateError::from)?;
+        // A row that no longer decodes is left out of the list
+        for model in &all_targets {
+            if let Err(error) = TargetConfig::try_from(model.clone()) {
+                warn!(id = %model.id, name = %model.name, %error, "Skipping a target that cannot be read: it is left out of the list but can still be deleted by its id");
+            }
+        }
 
         let targets =
             fuzzy_filter_targets(&all_targets, &groups, search.as_deref().unwrap_or_default());
