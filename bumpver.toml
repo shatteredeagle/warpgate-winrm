@@ -57,6 +57,9 @@ push = false
 "warpgate-secrets-vault/Cargo.toml" = [
     '^version = "{version}"'
 ]
+"warpgate-winrm-seal/Cargo.toml" = [
+    '^version = "{version}"'
+]
 "warpgate-winrm-soap/Cargo.toml" = [
     '^version = "{version}"'
 ]
