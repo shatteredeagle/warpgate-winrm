@@ -36,8 +36,8 @@ use crate::rate_limiting::RateLimiterRegistry;
 use crate::recordings::SessionRecordings;
 use crate::resources::AdmittedSessions;
 use crate::{
-    AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum, DatabaseConfigProvider,
-    ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
+    AuthStateOptions, AuthStateStore, CachedParameter, ConfigProvider, ConfigProviderEnum,
+    DatabaseConfigProvider, ListenerStatusRegistry, SecretBackendRegistry, SessionsFilter, State,
 };
 
 #[derive(Clone)]
@@ -388,6 +388,38 @@ impl Services {
         remote_ip: Option<IpAddr>,
         rate_limit_credential_type: Option<&str>,
     ) -> Result<Arc<Mutex<AuthState>>, WarpgateError> {
+        self.create_auth_state_with(
+            session_id,
+            username,
+            protocol,
+            target_name,
+            supported_credential_types,
+            remote_ip,
+            rate_limit_credential_type,
+            AuthStateOptions::default(),
+        )
+        .await
+    }
+
+    /// [`Self::create_auth_state`] with per-connection [`AuthStateOptions`]. A
+    /// joining connection (see `warpgate-protocol-winrm`'s correlator) verifies
+    /// the credentials as usual but raises no web-approval request of its own:
+    /// it relies on the opener's approval.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the login"
+    )]
+    pub async fn create_auth_state_with(
+        &self,
+        session_id: &UserSessionId,
+        username: &str,
+        protocol: Protocol,
+        target_name: &str,
+        supported_credential_types: &[CredentialKind],
+        remote_ip: Option<IpAddr>,
+        rate_limit_credential_type: Option<&str>,
+        options: AuthStateOptions,
+    ) -> Result<Arc<Mutex<AuthState>>, WarpgateError> {
         let (user, policy) = AuthStateStore::resolve_user_and_policy(
             &self.config_provider,
             &self.login_protection,
@@ -411,7 +443,8 @@ impl Services {
 
         let pre_auth = self.pre_auth(session_id).await;
 
-        Ok(self.auth_state_store.lock().await.create(
+        let mut store = self.auth_state_store.lock().await;
+        Ok(store.create_with(
             session_id,
             &user,
             protocol,
@@ -419,6 +452,7 @@ impl Services {
             policy,
             remote_ip,
             pre_auth,
+            options,
         ))
     }
 

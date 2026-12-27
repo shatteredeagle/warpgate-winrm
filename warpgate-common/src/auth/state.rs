@@ -267,6 +267,10 @@ pub struct AuthState {
     protocol: Protocol,
     target_name: String,
     force_rejected: bool,
+    /// The connection joins a session that another connection already opened
+    /// and waits on, so this state must not raise a web-approval request of
+    /// its own.
+    joining: bool,
     policy: Box<dyn CredentialPolicy + Sync + Send>,
     valid_credentials: Vec<ValidCredential>,
     started: OffsetDateTime,
@@ -307,6 +311,7 @@ impl AuthState {
             protocol,
             target_name,
             force_rejected: false,
+            joining: false,
             policy,
             valid_credentials: vec![],
             started: OffsetDateTime::now_utc(),
@@ -318,6 +323,17 @@ impl AuthState {
         };
         this.maybe_update_verification_state();
         this
+    }
+
+    /// Marks the state as belonging to a connection that joins an existing
+    /// session: it still verifies credentials, but advertises no web-approval
+    /// request. Call before the state is shared.
+    pub const fn mark_joining(&mut self) {
+        self.joining = true;
+    }
+
+    pub const fn is_joining(&self) -> bool {
+        self.joining
     }
 
     pub const fn session_id(&self) -> &UserSessionId {
