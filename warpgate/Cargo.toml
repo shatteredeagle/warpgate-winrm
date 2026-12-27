@@ -63,6 +63,7 @@ warpgate-protocol-postgres = { path = "../warpgate-protocol-postgres" }
 warpgate-protocol-rdp = { path = "../warpgate-protocol-rdp" }
 warpgate-protocol-ssh = { path = "../warpgate-protocol-ssh" }
 warpgate-protocol-vnc = { path = "../warpgate-protocol-vnc" }
+warpgate-protocol-winrm = { path = "../warpgate-protocol-winrm" }
 warpgate-tls = { path = "../warpgate-tls" }
 yaml_serde = { version = "0.10", default-features = false }
 
