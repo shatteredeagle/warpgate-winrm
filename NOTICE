@@ -1,0 +1,46 @@
+Warpgate WinRM fork
+Copyright 2026 the fork maintainers (https://github.com/shatteredeagle/warpgate-winrm)
+
+This is an unofficial, privately maintained fork of Warpgate
+(https://github.com/warp-tech/warpgate), Copyright Warpgate contributors,
+licensed under the Apache License, Version 2.0 (see LICENSE). It is not
+affiliated with, endorsed by or supported by the Warpgate project or its
+maintainers. "Warpgate" is used here only to say which software this is derived
+from.
+
+Changes made in this fork (Apache-2.0 section 4(b); the git history has the
+per-file detail, `git diff v0.32.0 HEAD` against the upstream tag the fork
+branched from):
+
+  - Native WinRM / PowerShell remoting support: new crates warpgate-protocol-winrm,
+    warpgate-winrm-soap, warpgate-winrm-seal, warpgate-winrm-gss,
+    warpgate-winrm-psrp and warpgate-kdc-client, and a WinRM listener
+    (HTTPS 5986, optional plain HTTP 5985 with Kerberos message encryption).
+  - Kerberos / Negotiate login for WinRM clients (keytab based) and Kerberos
+    credentials for users (database migrations m50001 and following, all in
+    warpgate-db-migrations).
+  - TLS certificate pinning for targets (`Tls.pinned_sha256`, implemented in
+    warpgate-tls), offered in the admin UI for WinRM targets.
+  - WinRM target kind, audit, recording and approval integration in
+    warpgate-common, warpgate-core, warpgate-db-entities, warpgate-admin,
+    warpgate-protocol-http, warpgate (config, run, setup) and warpgate-web.
+  - Dependency changes: vendor/picky, vendor/sspi and vendor/winscard forks
+    removed in favour of the crates.io releases; vendor/ironrdp-connector
+    ported to sspi 0.24.
+  - Helm chart: WinRM ports, winrm.kerberos keytab Secret, fork image defaults.
+  - Added tests/, docs/winrm/, docs/fork/ and scripts/fork/.
+
+Vendored third-party forks (each directory has its own LICENSE-* files,
+PATCHES.md describing the modification, and warpgate.patch):
+
+  Added by this fork:
+    vendor/picky-krb         picky-krb 0.13.3, Devolutions Inc., MIT OR Apache-2.0
+    vendor/ironrdp-acceptor  ironrdp-acceptor 0.12.0, Devolutions Inc., MIT OR Apache-2.0
+  Inherited from upstream Warpgate (modified there, and for ironrdp-connector
+  also here):
+    vendor/ironrdp-async, ironrdp-connector, ironrdp-dvc, ironrdp-server,
+    ironrdp-svc (Devolutions Inc., MIT OR Apache-2.0), vendor/vnc-rs
+    (MIT OR Apache-2.0)
+
+The LICENSE file is the unmodified upstream Apache-2.0 text. Upstream has no
+NOTICE file; if it adds one, append its content above this line.
