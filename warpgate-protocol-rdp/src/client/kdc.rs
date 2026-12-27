@@ -1,140 +1,55 @@
-use std::io;
-use std::net::Ipv4Addr;
-
 use ironrdp_connector::sspi::generator::NetworkRequest;
-use ironrdp_connector::sspi::network_client::NetworkProtocol;
 use ironrdp_connector::{ConnectorResult, custom_err, reason_err};
 use ironrdp_tokio::NetworkClient;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
-use tracing::warn;
-use warpgate_tls::{ServerVerification, TlsCryptoLevel, UnencryptedHttp, http_client_builder};
+use warpgate_kdc_client::KdcError;
+use warpgate_tls::TlsCryptoLevel;
 
-/// PQ policy aware client
-pub(super) struct KdcClient {
-    crypto_level: TlsCryptoLevel,
-    proxy: Option<reqwest::Client>,
-}
+/// The shared KDC transport (`warpgate-kdc-client`) behind IronRDP's network
+/// client interface. The error mapping keeps the messages and sources the RDP
+/// connector reported before the transport moved into its own crate.
+pub(super) struct KdcClient(warpgate_kdc_client::KdcClient);
 
 impl KdcClient {
     pub(super) const fn new(crypto_level: TlsCryptoLevel) -> Self {
-        Self {
-            crypto_level,
-            proxy: None,
-        }
-    }
-
-    async fn send_to_proxy(&mut self, request: &NetworkRequest) -> ConnectorResult<Vec<u8>> {
-        let client = match self.proxy.take() {
-            Some(client) => client,
-            None => http_client_builder(
-                ServerVerification::SYSTEM_ROOTS,
-                self.crypto_level,
-                UnencryptedHttp::Refuse,
-            )
-            .map_err(|e| custom_err!("KDC proxy TLS setup", e))?
-            .build()
-            .map_err(|e| custom_err!("KDC proxy client", e))?,
-        };
-        let response = self
-            .proxy
-            .insert(client)
-            .post(request.url.clone())
-            .body(request.data.clone())
-            .send()
-            .await
-            .map_err(|e| custom_err!("failed to send KDC request over proxy", e))?
-            .error_for_status()
-            .map_err(|e| custom_err!("KdcProxy", e))?;
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| custom_err!("failed to receive KDC response", e))?;
-        Ok(body.into())
+        Self(warpgate_kdc_client::KdcClient::new(crypto_level))
     }
 }
 
 impl NetworkClient for KdcClient {
     async fn send(&mut self, request: &NetworkRequest) -> ConnectorResult<Vec<u8>> {
-        match (request.protocol, self.crypto_level) {
-            (NetworkProtocol::Https, _) | (NetworkProtocol::Http, TlsCryptoLevel::Normal) => {
-                self.send_to_proxy(request).await
-            }
-            (NetworkProtocol::Tcp, TlsCryptoLevel::Normal) => send_tcp(request)
-                .await
-                .map_err(|e| custom_err!("KDC request over TCP", e)),
-            (NetworkProtocol::Udp, TlsCryptoLevel::Normal) => send_udp(request)
-                .await
-                .map_err(|e| custom_err!("KDC request over UDP", e)),
-            (
-                NetworkProtocol::Tcp | NetworkProtocol::Udp | NetworkProtocol::Http,
-                TlsCryptoLevel::PostQuantumOnly,
-            ) => {
-                warn!(url = %request.url, "The post-quantum policy refuses this KDC");
-                Err(reason_err!(
-                    "KDC",
-                    "the post-quantum policy allows only an https:// KDC proxy"
-                ))
-            }
-        }
+        self.0.send(request).await.map_err(|error| match error {
+            KdcError::PostQuantumRefused => reason_err!(
+                "KDC",
+                "the post-quantum policy allows only an https:// KDC proxy"
+            ),
+            KdcError::ProxyTlsSetup(e) => custom_err!("KDC proxy TLS setup", e),
+            KdcError::ProxyClient(e) => custom_err!("KDC proxy client", e),
+            KdcError::ProxySend(e) => custom_err!("failed to send KDC request over proxy", e),
+            KdcError::ProxyStatus(e) => custom_err!("KdcProxy", e),
+            KdcError::ProxyBody(e) => custom_err!("failed to receive KDC response", e),
+            KdcError::ProxyBodyTooLarge => reason_err!(
+                "KDC proxy",
+                "the response is larger than {} bytes",
+                warpgate_kdc_client::MAX_PROXY_REPLY
+            ),
+            KdcError::ProxyRedirected(status) => reason_err!(
+                "KDC proxy",
+                "the proxy answered with a redirect ({status}), which is not followed"
+            ),
+            KdcError::Tcp(e) => custom_err!("KDC request over TCP", e),
+            KdcError::Udp(e) => custom_err!("KDC request over UDP", e),
+        })
     }
-}
-
-const KDC_PORT: u16 = 88;
-const MAX_TCP_REPLY: u32 = 1 << 20;
-/// The default maximum token size in Windows
-const MAX_UDP_REPLY: usize = 48_000;
-
-fn kdc_address(request: &NetworkRequest) -> String {
-    format!(
-        "{}:{}",
-        request.url.host_str().unwrap_or_default(),
-        request.url.port().unwrap_or(KDC_PORT)
-    )
-}
-
-/// Kerberos over TCP prefixes each message with its length. sspi sends the
-/// request with the prefix and expects it on the reply
-async fn send_tcp(request: &NetworkRequest) -> io::Result<Vec<u8>> {
-    let mut stream = TcpStream::connect(kdc_address(request)).await?;
-    stream.write_all(&request.data).await?;
-
-    let len = stream.read_u32().await?;
-    if len > MAX_TCP_REPLY {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut body = vec![0; len as usize];
-    stream.read_exact(&mut body).await?;
-
-    let mut reply = len.to_be_bytes().to_vec();
-    reply.extend(body);
-    Ok(reply)
-}
-
-/// Kerberos over UDP has no length prefix. sspi sends the request without
-/// one and expects one on the reply
-async fn send_udp(request: &NetworkRequest) -> io::Result<Vec<u8>> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
-    socket.send_to(&request.data, kdc_address(request)).await?;
-
-    let mut body = vec![0; MAX_UDP_REPLY];
-    let len = socket.recv(&mut body).await?;
-    body.truncate(len);
-
-    let mut reply = u32::try_from(len)
-        .map_err(io::Error::other)?
-        .to_be_bytes()
-        .to_vec();
-    reply.extend(body);
-    Ok(reply)
 }
 
 #[cfg(test)]
 mod tests {
     use std::error::Error;
 
+    use ironrdp_connector::sspi::network_client::NetworkProtocol;
     use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
-    use tokio::net::TcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, UdpSocket};
 
     use super::*;
 
