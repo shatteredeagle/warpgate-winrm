@@ -999,6 +999,13 @@
           "$ref": "#/$defs/TlsMode",
           "default": "preferred"
         },
+        "pinned_sha256": {
+          "description": "SHA-256 fingerprints of the target's TLS certificate, as an admin\nconfirmed them (several allow a certificate rollover). When the list is\nnot empty, only a certificate with one of these fingerprints is\naccepted, whatever `verify` says, and the certificate chain and host\nname are not checked. A different certificate is refused and the\nrefusal is reported to the client; protocols that keep an audit trail\nalso record it. A pin also\nrequires TLS where the mode would leave it optional (Postgres and MySQL\n`preferred`), and does nothing for a target that is not reached over\nTLS (an `http://` HTTP target). Honoured by every protocol that uses\nthis block; the admin UI offers it for WinRM targets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "verify": {
           "default": true,
           "type": "boolean"

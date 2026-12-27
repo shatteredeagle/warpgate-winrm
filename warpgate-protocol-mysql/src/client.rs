@@ -75,8 +75,11 @@ impl MySqlClient {
         let handshake = Handshake::decode(payload)?;
 
         options.capabilities &= handshake.server_capabilities;
-        if target.tls.mode == TlsMode::Required && !options.capabilities.contains(Capabilities::SSL)
-        {
+        // A pinned certificate is there to rule out an interceptor, who needs no certificate to
+        // leave TLS out of the handshake: a pin makes TLS required
+        let tls_required =
+            target.tls.mode == TlsMode::Required || !target.tls.pinned_sha256.is_empty();
+        if tls_required && !options.capabilities.contains(Capabilities::SSL) {
             return Err(MySqlError::TlsNotSupported);
         }
 

@@ -361,6 +361,9 @@ pub enum ServerVerification<'a> {
     Roots { extra_roots: Option<&'a [u8]> },
     /// Any certificate is accepted
     Skip,
+    /// Only the certificate with one of these SHA-256 fingerprints (see
+    /// [`crate::parse_pins`] for the format); no chain or host name check
+    Pinned { pins: &'a [String] },
 }
 
 impl ServerVerification<'_> {
@@ -387,6 +390,13 @@ pub fn configure_tls_connector(
         ServerVerification::Skip => config
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(DummyTlsVerifier))
+            .with_no_client_auth(),
+        ServerVerification::Pinned { pins } => config
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(crate::PinnedVerifier::new(
+                crate::parse_pins(pins)?,
+                crypto_level.crypto_provider(),
+            )))
             .with_no_client_auth(),
         ServerVerification::Roots { extra_roots } => {
             let mut cert_store = ROOT_CERT_STORE.clone();

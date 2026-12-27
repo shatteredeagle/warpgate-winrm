@@ -10174,6 +10174,16 @@
             "type": "string",
             "description": "PEM certificates trusted in addition to the system roots when `verify`\nis on",
             "maxLength": 262144
+          },
+          "pinned_sha256": {
+            "type": "array",
+            "description": "SHA-256 fingerprints of the target's TLS certificate: when the list is\nnot empty, only a certificate with one of them is accepted (no chain or\nhost name check), and `verify` is not consulted.",
+            "default": [],
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 8
           }
         }
       },

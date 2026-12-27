@@ -280,6 +280,19 @@ pub struct Tls {
     /// is on
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+    /// SHA-256 fingerprints of the target's TLS certificate, as an admin
+    /// confirmed them (several allow a certificate rollover). When the list is
+    /// not empty, only a certificate with one of these fingerprints is
+    /// accepted, whatever `verify` says, and the certificate chain and host
+    /// name are not checked. A different certificate is refused and the
+    /// refusal is reported to the client; protocols that keep an audit trail
+    /// also record it. A pin also
+    /// requires TLS where the mode would leave it optional (Postgres and MySQL
+    /// `preferred`), and does nothing for a target that is not reached over
+    /// TLS (an `http://` HTTP target). Honoured by every protocol that uses
+    /// this block; the admin UI offers it for WinRM targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_sha256: Vec<String>,
 }
 
 // The API form of `Tls`. A request may omit `crypto_level`. The field is an `Option` and not
@@ -295,6 +308,11 @@ struct ApiTls {
     /// is on
     #[oai(validator(max_length = 262144))]
     ca: Option<String>,
+    /// SHA-256 fingerprints of the target's TLS certificate: when the list is
+    /// not empty, only a certificate with one of them is accepted (no chain or
+    /// host name check), and `verify` is not consulted.
+    #[oai(default, validator(max_items = 8, max_length = 128))]
+    pinned_sha256: Vec<String>,
 }
 
 impl From<ApiTls> for Tls {
@@ -304,6 +322,7 @@ impl From<ApiTls> for Tls {
             verify: tls.verify,
             crypto_level: tls.crypto_level.unwrap_or_default(),
             ca: tls.ca,
+            pinned_sha256: tls.pinned_sha256,
         }
     }
 }
@@ -315,6 +334,7 @@ impl From<Tls> for ApiTls {
             verify: tls.verify,
             crypto_level: Some(tls.crypto_level),
             ca: tls.ca,
+            pinned_sha256: tls.pinned_sha256,
         }
     }
 }
@@ -330,13 +350,18 @@ impl Default for Tls {
             verify: true,
             crypto_level: TlsCryptoLevel::default(),
             ca: None,
+            pinned_sha256: Vec::new(),
         }
     }
 }
 
 impl Tls {
     pub fn verification(&self) -> ServerVerification<'_> {
-        if self.verify {
+        if self.is_pinned() {
+            ServerVerification::Pinned {
+                pins: &self.pinned_sha256,
+            }
+        } else if self.verify {
             ServerVerification::Roots {
                 extra_roots: self.ca.as_deref().map(str::as_bytes),
             }
@@ -345,8 +370,17 @@ impl Tls {
         }
     }
 
-    /// Fails if `ca` is set but holds no valid certificate
+    /// A certificate pin is set (it replaces `verify`)
+    pub const fn is_pinned(&self) -> bool {
+        !self.pinned_sha256.is_empty()
+    }
+
+    /// Fails if `ca` is set but holds no valid certificate, or `pinned_sha256`
+    /// holds something that is not a SHA-256 fingerprint
     pub fn check_ca(&self) -> Result<(), RustlsSetupError> {
+        if self.is_pinned() {
+            warpgate_tls::parse_pins(&self.pinned_sha256)?;
+        }
         match &self.ca {
             Some(pem) => add_pem_certificates(&mut RootCertStore::empty(), pem.as_bytes()),
             None => Ok(()),
