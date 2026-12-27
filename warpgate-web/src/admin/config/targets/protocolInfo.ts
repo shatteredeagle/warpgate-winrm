@@ -155,6 +155,32 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Ticket
 `,
 
+    [TargetKind.WinRm]: `
+## Warpgate ↔ target
+
+* Authenticates with HTTP Basic over HTTPS (port 5986), or with Negotiate (Kerberos when a KDC URL is set, NTLM otherwise) over HTTPS or plain HTTP (port 5985, every message encrypted with the session key).
+* \`Verify TLS certificate\` is on by default; add the target's certificate as a custom CA if it is self-signed.
+* Basic authentication has to be enabled on the target's WinRM service; Negotiate does not need it.
+
+## Warpgate ↔ client
+
+* HTTPS with HTTP Basic: use the \`user:target\` username, or select the target by URL path (\`/<target>/wsman\`).
+* Kerberos or Negotiate (HTTPS, or the optional plain HTTP listener with message encryption): the user needs a Kerberos principal credential, and the target is selected by URL path.
+* PowerShell remoting, WinRS, Ansible and pywinrm connect the same way.
+
+## WinRM protocol
+
+* Warpgate reads the WS-Man requests to log shells, commands (PowerShell pipelines are decoded) and faults, and records the exchanges and a terminal view of PowerShell sessions.
+* NTLM from clients and CredSSP are not supported.
+
+## Supported Warpgate credentials
+
+* Password
+* Kerberos principal
+* Ticket
+* Web approval
+`,
+
     [TargetKind.Vnc]: `
 ## Warpgate ↔ target
 

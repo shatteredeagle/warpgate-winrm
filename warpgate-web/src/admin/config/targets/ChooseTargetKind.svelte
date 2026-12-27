@@ -39,6 +39,11 @@
             value: TargetKind.Rdp,
             description: 'Access a Windows remote desktop in the browser',
         },
+        {
+            value: TargetKind.WinRm,
+            description:
+                'Expose Windows Remote Management (WinRM) for PowerShell remoting, WinRS and Ansible',
+        },
     ]
 </script>
 

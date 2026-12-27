@@ -31,6 +31,7 @@
         Protocol.Postgres,
         Protocol.Rdp,
         Protocol.Vnc,
+        Protocol.WinRm,
     ]
 
     function targetProtocol(

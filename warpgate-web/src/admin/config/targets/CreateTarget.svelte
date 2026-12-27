@@ -117,6 +117,23 @@
                     tlsSecurity: RdpTlsSecurity.Tls12,
                     compression: RdpTargetCompression.Remotefx,
                 },
+                WinRm: {
+                    kind: TargetKind.WinRm,
+                    host: '192.0.2.1',
+                    port: DEFAULT_PORTS.WinRm,
+                    // Warpgate sends the stored password in HTTP Basic: the
+                    // target's certificate is verified unless the admin turns it off
+                    tls: {
+                        mode: TlsMode.Required,
+                        verify: true,
+                    },
+                    username: 'Administrator',
+                    allowWmi: false,
+                    auth: {
+                        kind: 'Basic' as const,
+                        password: '',
+                    },
+                },
             }[params.kind]
             if (!options) {
                 return

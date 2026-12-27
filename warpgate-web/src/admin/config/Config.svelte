@@ -27,6 +27,9 @@
         '/parameters/ssh': wrap({
             asyncComponent: () => import('./parameters/Ssh.svelte'),
         }),
+        '/parameters/winrm': wrap({
+            asyncComponent: () => import('./parameters/WinRm.svelte'),
+        }),
         '/parameters/session-approvals': wrap({
             asyncComponent: () =>
                 import('./parameters/SessionApprovals.svelte'),
@@ -86,6 +89,10 @@
         {
             title: 'SSH',
             href: '/config/parameters/ssh',
+        },
+        {
+            title: 'WinRM',
+            href: '/config/parameters/winrm',
         },
         {
             title: 'Cryptography',
