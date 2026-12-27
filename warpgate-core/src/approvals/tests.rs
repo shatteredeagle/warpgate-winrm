@@ -1342,7 +1342,9 @@ mod delivery {
     use warpgate_db_entities::Parameters;
 
     use super::*;
-    use crate::auth_state_store::{ApprovalRequestSink, wait_for_auth_completion};
+    use crate::auth_state_store::{
+        ApprovalRequestSink, AuthStateOptions, wait_for_auth_completion,
+    };
     use crate::cluster::Cluster;
     use crate::login_protection::LoginProtectionService;
     use crate::rate_limiting::RateLimiterRegistry;
@@ -1709,6 +1711,67 @@ mod delivery {
             .await
             .unwrap()
             .is_none()
+        );
+    }
+
+    /// A connection that joins a session another connection opened relies on
+    /// that connection's approval, so its own state raises no request, while an
+    /// ordinary state does.
+    #[tokio::test]
+    async fn a_joining_state_never_advertises_a_request() {
+        let db = migrated_db().await;
+        let services = test_services(&db).await;
+        let user = test_user();
+        let mut store = AuthStateStore::new(ApprovalRequestSink {
+            db: db.clone(),
+            cluster: services.cluster.clone(),
+        });
+        let opener = UserSessionId(Uuid::new_v4());
+        let joiner = UserSessionId(Uuid::new_v4());
+        let _opener_state = store.create(
+            &opener,
+            &user,
+            Protocol::Ssh,
+            "a-target",
+            Box::new(RequireWebApproval),
+            None,
+            None,
+        );
+        let joiner_state = store.create_with(
+            &joiner,
+            &user,
+            Protocol::Ssh,
+            "a-target",
+            Box::new(RequireWebApproval),
+            None,
+            None,
+            AuthStateOptions { joining: true },
+        );
+        assert!(joiner_state.lock().await.is_joining());
+
+        let opener_key = SessionApprovalRequest::Key::new(opener, ApprovalKind::User, "a-target");
+        let mut advertised = false;
+        for _ in 0..50 {
+            if find_question(&db, opener_key.clone())
+                .await
+                .unwrap()
+                .is_some()
+            {
+                advertised = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(advertised, "the ordinary state advertises its request");
+        assert!(
+            find_question(
+                &db,
+                SessionApprovalRequest::Key::new(joiner, ApprovalKind::User, "a-target"),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "the joining state does not"
         );
     }
 }
