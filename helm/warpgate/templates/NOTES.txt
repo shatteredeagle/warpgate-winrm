@@ -1,3 +1,19 @@
 {{- with .Values.setup.type }}
 WARNING: setup.type ({{ . }}) is deprecated and ignored: setup runs in an init container on every pod start. Remove the value.
 {{- end }}
+
+{{- if and (gt (int .Values.replicaCount) 1) (or .Values.setup.winrm .Values.winrm.httpPort) }}
+WinRM runs on {{ .Values.replicaCount }} replicas. What it needs from the deployment:
+  - the shared database (checked by the chart) and recording storage that every pod can read (S3, Azure or a shared volume; not checked);
+  - the client address at the pod: externalTrafficPolicy=Local on a LoadBalancer or NodePort Service, or winrm.proxyProtocol=true behind a balancer that sends PROXY protocol;
+  - TCP pass-through: no TLS termination and no HTTP proxy in front of the WinRM ports;
+  - an idle timeout of 190 s or more on the balancer;
+  - the same keytab, certificate and SPNs on every pod, and synchronised clocks.
+A pod that stops or restarts ends the WinRM sessions it owns and closes their shells, so a rolling update ends every session once. Details: docs/winrm, "Several Warpgate nodes".
+{{- if not (or .Values.winrm.proxyProtocol (and .Values.service.externalTrafficPolicy (eq .Values.service.externalTrafficPolicy "Local"))) }}
+WARNING: neither winrm.proxyProtocol nor service.externalTrafficPolicy=Local is set. Unless your balancer preserves the client address some other way, one client gets a session per source address it appears from.
+{{- end }}
+{{- end }}
+{{- if .Values.winrm.kerberos.keytabSecret }}
+WinRM Kerberos: the keytab from Secret {{ .Values.winrm.kerberos.keytabSecret }} is mounted at {{ include "warpgate.winrmKeytabPath" . }}.
+{{- end }}

@@ -185,6 +185,9 @@ expanded from the container's environment.
 {{- with .Values.setup.vnc }}
 - --vnc-port={{ . }}
 {{- end }}
+{{- with .Values.setup.winrm }}
+- --winrm-port={{ . }}
+{{- end }}
 {{- with include "warpgate.databaseUrl" . }}
 - {{ printf "--database-url=%s" (regexReplaceAll `\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)` . "$$(${1}${2})") | quote }}
 {{- end }}
@@ -262,14 +265,18 @@ Volume mounts of the deployment's init containers.
 
 {{/*
 Non-empty when the chart itself has to provide /data/warpgate.yaml and a
-certificate: on an emptyDir they are gone with every pod, and regenerating
-them means running setup from scratch against the shared database on every
-start. Only for a shared database - a config pointing at a per-pod SQLite file
-would be a working config for an empty database.
+certificate. That is the case for a shared database without a PVC: on an
+emptyDir they are gone with every pod, and regenerating them means running
+setup from scratch against the shared database on every start. It is also the
+case when WinRM Kerberos or the plain-HTTP listener is configured, because
+`unattended-setup` cannot write those options; the config then points at
+SQLite under /data when there is no shared database.
 */}}
 {{- define "warpgate.renderConfig" -}}
-{{- if and (include "warpgate.databaseUrl" .) (not .Values.overrides_config) (not .Values.data.pvc.enabled) -}}
+{{- if not .Values.overrides_config -}}
+{{- if or (and (include "warpgate.databaseUrl" .) (not .Values.data.pvc.enabled)) .Values.winrm.httpPort .Values.winrm.proxyProtocol .Values.winrm.kerberos.keytabSecret -}}
 true
+{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -311,7 +318,7 @@ else is left at its default.
 */}}
 {{- define "warpgate.config" -}}
 {{- $host := ternary "0.0.0.0" "[::]" (.Values.setup.disableIpV6 | default false) -}}
-database_url: {{ include "warpgate.databaseUrl" . | quote }}
+database_url: {{ include "warpgate.databaseUrl" . | default "sqlite:/data/db" | quote }}
 http:
   listen: "{{ $host }}:{{ .Values.setup.http | default 8888 }}"
   certificate: /data/tls.certificate.pem
@@ -356,4 +363,62 @@ vnc:
   certificate: /data/tls.certificate.pem
   key: /data/tls.key.pem
 {{- end }}
+{{- with .Values.setup.winrm }}
+winrm:
+  enable: true
+  listen: "{{ $host }}:{{ . }}"
+  certificate: /data/tls.certificate.pem
+  key: /data/tls.key.pem
+  {{- with $.Values.winrm.httpPort }}
+  http_listen: "{{ $host }}:{{ . }}"
+  {{- end }}
+  {{- if $.Values.winrm.proxyProtocol }}
+  proxy_protocol: true
+  {{- end }}
+  {{- with $.Values.winrm.kerberos.keytabSecret }}
+  kerberos:
+    keytab_path: {{ include "warpgate.winrmKeytabPath" $ }}
+    {{- with $.Values.winrm.kerberos.spns }}
+    spns:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $.Values.winrm.kerberos.realmAliases }}
+    realm_aliases:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Path of the WinRM Kerberos keytab inside the container.
+*/}}
+{{- define "warpgate.winrmKeytabPath" -}}
+{{- printf "%s/%s" (.Values.winrm.kerberos.mountPath | trimSuffix "/") .Values.winrm.kerberos.keytabKey -}}
+{{- end }}
+
+{{/*
+Fails the render for WinRM options that would be silently dropped: the
+listener options live in /data/warpgate.yaml, which the chart writes itself
+(see "warpgate.renderConfig") unless overrides_config replaces it.
+*/}}
+{{- define "warpgate.winrmValidate" -}}
+{{- if and (or .Values.winrm.httpPort .Values.winrm.proxyProtocol .Values.winrm.kerberos.keytabSecret) (not .Values.overrides_config) (not .Values.setup.winrm) -}}
+  {{- fail "winrm.httpPort, winrm.proxyProtocol and winrm.kerberos need the HTTPS listener: set setup.winrm (and service.ports.winrm)" -}}
+{{- end -}}
+{{- if and .Values.winrm.httpPort (not .Values.winrm.kerberos.keytabSecret) (not .Values.overrides_config) -}}
+  {{- fail "winrm.httpPort needs winrm.kerberos.keytabSecret: the plain-HTTP listener accepts only Kerberos" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Pod security context: podSecurityContext, plus an fsGroup so that the
+non-root image user can read the keytab Secret volume.
+*/}}
+{{- define "warpgate.podSecurityContext" -}}
+{{- $ctx := deepCopy (.Values.podSecurityContext | default dict) -}}
+{{- if and .Values.winrm.kerberos.keytabSecret (not (hasKey $ctx "fsGroup")) -}}
+{{- $_ := set $ctx "fsGroup" (int .Values.winrm.kerberos.fsGroup) -}}
+{{- end -}}
+{{- if $ctx -}}{{- toYaml $ctx -}}{{- end -}}
 {{- end }}
