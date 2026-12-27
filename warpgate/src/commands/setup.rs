@@ -13,7 +13,7 @@ use sea_orm::{
 use tracing::{error, info};
 use uuid::Uuid;
 use warpgate_common::helpers::fs::{secure_directory, secure_file};
-use warpgate_common::version::{repository_file_url, warpgate_version};
+use warpgate_common::version::{DOCKER_IMAGE, repository_file_url, warpgate_version};
 use warpgate_common::{
     GlobalParams, HttpConfig, KubernetesConfig, ListenEndpoint, MySqlConfig, PostgresConfig,
     RdpConfig, RoleId, Secret, SocksConfig, SshConfig, SshHostKeyVerificationMode, VncConfig,
@@ -601,9 +601,7 @@ pub async fn command(
     info!("");
     info!("You can now start Warpgate with:");
     if is_docker() {
-        info!(
-            "docker run -p 8888:8888 -p 2222:2222 -it -v <your data dir>:/data ghcr.io/warp-tech/warpgate"
-        );
+        info!("docker run -p 8888:8888 -p 2222:2222 -it -v <your data dir>:/data {DOCKER_IMAGE}");
     } else {
         info!(
             "  {}{} --config {} run",
