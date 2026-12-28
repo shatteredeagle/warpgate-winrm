@@ -23,6 +23,52 @@ use crate::WarpgateError;
 /// is assumed to be a port knock / LB test
 const KNOCK_TIMEOUT: Duration = Duration::from_millis(1000);
 
+/// At most one warning about a connection without a PROXY header is logged per
+/// this long: a balancer health check without the header, or a port scan,
+/// would otherwise log one per connection.
+const PROXY_HEADER_WARNING_INTERVAL: Duration = Duration::from_secs(30);
+
+static PROXY_HEADER_WARNINGS: IntervalGate = IntervalGate::new(PROXY_HEADER_WARNING_INTERVAL);
+
+/// Lets one event per interval through and counts the ones it holds back.
+struct IntervalGate {
+    interval: Duration,
+    state: Mutex<GateState>,
+}
+
+struct GateState {
+    last: Option<Instant>,
+    suppressed: u64,
+}
+
+impl IntervalGate {
+    const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            state: Mutex::new(GateState {
+                last: None,
+                suppressed: 0,
+            }),
+        }
+    }
+
+    /// `Some(n)` when the event at `now` is to be logged, `n` being how many
+    /// were held back since the last one that was; `None` when it is held back.
+    fn admit(&self, now: Instant) -> Option<u64> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state.last {
+            Some(last) if now.saturating_duration_since(last) < self.interval => {
+                state.suppressed += 1;
+                None
+            }
+            _ => {
+                state.last = Some(now);
+                Some(std::mem::take(&mut state.suppressed))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreAuthLimits {
     /// Per-listener cap. At the cap, a new connection closes the oldest one of
@@ -446,7 +492,9 @@ pub async fn accept_client(stream: &mut TcpStream, proxy_protocol: bool) -> Opti
     let address = match remote_address(stream, proxy_protocol).await {
         Ok(address) => address,
         Err(error) => {
-            warn!(%error, "Failed to read PROXY protocol header");
+            if let Some(suppressed) = PROXY_HEADER_WARNINGS.admit(Instant::now()) {
+                warn!(%error, suppressed, "Failed to read PROXY protocol header");
+            }
             return None;
         }
     };
@@ -483,6 +531,20 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn the_gate_lets_one_event_per_interval_through_and_counts_the_rest() {
+        let gate = IntervalGate::new(Duration::from_secs(30));
+        let start = Instant::now();
+        assert_eq!(gate.admit(start), Some(0));
+        assert_eq!(gate.admit(start + Duration::from_secs(1)), None);
+        assert_eq!(gate.admit(start + Duration::from_secs(29)), None);
+        assert_eq!(gate.admit(start + Duration::from_secs(30)), Some(2));
+        // the count starts again
+        assert_eq!(gate.admit(start + Duration::from_secs(31)), None);
+        assert_eq!(gate.admit(start + Duration::from_secs(61)), Some(1));
+        assert_eq!(gate.admit(start + Duration::from_secs(120)), Some(0));
+    }
 
     const V1_HEADER: &[u8] = b"PROXY TCP4 1.2.3.4 5.6.7.8 1111 2222\r\n";
 
