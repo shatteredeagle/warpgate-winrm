@@ -1,0 +1,40 @@
+[package]
+name = "warpgate-winrm-soap-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+warpgate-winrm-soap = { path = ".." }
+
+# A package of its own: not a member of the Warpgate workspace.
+[workspace]
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clamp"
+path = "fuzz_targets/clamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "powershell"
+path = "fuzz_targets/powershell.rs"
+test = false
+doc = false
+bench = false

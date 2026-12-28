@@ -1,0 +1,11 @@
+[package]
+name = "warpgate-winrm-soap"
+version = "0.32.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+quick-xml.workspace = true
+thiserror.workspace = true

@@ -46,7 +46,7 @@ feature-depth = 1
 ignore = [
     "RUSTSEC-2023-0071", # Marvin Attack: potential key recovery through timing sidechannels
     "RUSTSEC-2025-0134", # rustls-pemfile is deprecated but poem is still using it
-    "RUSTSEC-2026-0195", # quick-xml memory exhaustion - we don't parse untrusted XML
+    "RUSTSEC-2026-0195", # quick-xml memory exhaustion - fixed in 0.41; the affected 0.36 is only used by poem, whose XML payloads we do not use
     "RUSTSEC-2026-0194", # quick-xml quadratic time - see above
     "RUSTSEC-2021-0141", # dotenv is unmaintaned - only used for dev
     "RUSTSEC-2024-0449", # unsafe-libyaml is unmaintained - serde_yaml (config) and poem still depend on it
@@ -108,6 +108,10 @@ deny = [
     { crate = "webpki-roots", reason = "Outbound TLS must verify against the OS certificate store, not a bundled root list" },
     { crate = "reqwest:<0.13", reason = "Every HTTP client is built by warpgate_tls::http_client_builder from the workspace's reqwest" },
     { crate = "reqwest:>=0.14", reason = "Every HTTP client is built by warpgate_tls::http_client_builder from the workspace's reqwest" },
+    { crate = "quick-xml:<0.41", wrappers = [
+        "poem",
+        "poem-openapi",
+    ], reason = "Untrusted XML (WinRM SOAP) must be parsed with a quick-xml that has the RUSTSEC-2026-0194/0195 fixes; poem's own copy is not used for request bodies" },
     #"ansi_term@0.11.0",
     #{ crate = "ansi_term@0.11.0", reason = "you can specify a reason it is banned" },
     # Wrapper crates can optionally be specified to allow the crate when it

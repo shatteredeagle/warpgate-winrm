@@ -11361,6 +11361,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-winrm-soap"
+version = "0.32.0"
+dependencies = [
+ "base64 0.23.1",
+ "quick-xml 0.41.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
