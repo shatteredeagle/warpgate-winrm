@@ -1,0 +1,33 @@
+[package]
+name = "warpgate-winrm-seal-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+warpgate-winrm-seal = { path = "..", features = ["test-util"] }
+
+# A package of its own: not a member of the Warpgate workspace.
+[workspace]
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "parse_body"
+path = "fuzz_targets/parse_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_type"
+path = "fuzz_targets/content_type.rs"
+test = false
+doc = false
+bench = false

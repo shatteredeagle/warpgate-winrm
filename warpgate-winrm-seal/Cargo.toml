@@ -1,0 +1,17 @@
+[package]
+name = "warpgate-winrm-seal"
+version = "0.32.0"
+description = "MS-WSMV message-level encryption framing (multipart/encrypted) for WinRM, independent of any GSS implementation"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+warpgate-winrm-seal = { path = ".", features = ["test-util"] }
+
+[features]
+# Deterministic mock `SealContext` for tests
+test-util = []

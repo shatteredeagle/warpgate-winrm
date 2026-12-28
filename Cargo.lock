@@ -11361,6 +11361,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-winrm-seal"
+version = "0.32.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "warpgate-winrm-seal",
+]
+
+[[package]]
 name = "warpgate-winrm-soap"
 version = "0.32.0"
 dependencies = [
