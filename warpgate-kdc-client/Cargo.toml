@@ -1,0 +1,18 @@
+[package]
+name = "warpgate-kdc-client"
+version = "0.32.0"
+description = "Network transport for Kerberos KDC requests issued by sspi (tcp, udp, KDC proxy), shared by the RDP and WinRM targets"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+reqwest.workspace = true
+sspi.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tracing.workspace = true
+warpgate-tls = { path = "../warpgate-tls" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

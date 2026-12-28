@@ -10902,6 +10902,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "warpgate-kdc-client"
+version = "0.32.0"
+dependencies = [
+ "reqwest",
+ "sspi",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "warpgate-tls",
+]
+
+[[package]]
 name = "warpgate-ldap"
 version = "0.32.0"
 dependencies = [
@@ -11101,6 +11113,7 @@ dependencies = [
  "warpgate-db-entities",
  "warpgate-desktop-auth",
  "warpgate-desktop-ui",
+ "warpgate-kdc-client",
  "warpgate-tls",
  "x509-cert 0.2.5",
 ]
