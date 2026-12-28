@@ -1,0 +1,16 @@
+[package]
+name = "warpgate-winrm-psrp"
+version = "0.32.0"
+description = "PowerShell remoting protocol (MS-PSRP) decoder for WinRM audit: fragments, messages, CLIXML, Xpress decompression and a terminal-text renderer"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+quick-xml.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }

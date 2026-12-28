@@ -1,0 +1,55 @@
+[package]
+name = "warpgate-winrm-psrp-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+libfuzzer-sys = "0.4"
+warpgate-winrm-psrp = { path = ".." }
+
+# A package of its own: not a member of the Warpgate workspace.
+[workspace]
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fragment"
+path = "fuzz_targets/fragment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clixml"
+path = "fuzz_targets/clixml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xpress"
+path = "fuzz_targets/xpress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seen"
+path = "fuzz_targets/seen.rs"
+test = false
+doc = false
+bench = false
