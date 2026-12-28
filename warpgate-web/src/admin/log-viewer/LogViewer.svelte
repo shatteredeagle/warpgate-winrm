@@ -16,11 +16,13 @@
     import { firstBy } from 'thenby'
     import AccessRoleBadge from './AccessRoleBadge.svelte'
     import AdminRoleBadge from './AdminRoleBadge.svelte'
+    import { type WinRmLogEntry, winRmLogTypes } from './protocols.winrm'
     import ResourceChangeEntry, {
         type ResourceChanged1,
     } from './ResourceChangeEntry.svelte'
     import TargetBadge from './TargetBadge.svelte'
     import UserBadge from './UserBadge.svelte'
+    import WinRmEntry from './WinRmEntry.svelte'
 
     interface Props {
         filters?: {
@@ -299,7 +301,11 @@
         _type: keyof typeof credentialChangeWording
         credential_type: string
         credential_name?: string
-        via: 'admin' | 'self-service'
+        /** Kerberos credentials: the SID the principal is bound to after the change. */
+        bound_sid?: string
+        /** Kerberos credentials: the SID it was bound to before an update. */
+        previous_bound_sid?: string
+        via: 'admin' | 'self-service' | 'auto-map'
         user_id: string
         username: string
     }
@@ -460,7 +466,12 @@
         | KubernetesPodCreated1
         | KubernetesPodUpdated1
         | KubernetesUnknownRequest1
+        | WinRmLogEntry
         | ResourceChanged1
+
+    function isWinRmEntry(entry: RichLogEntry): entry is WinRmLogEntry {
+        return entry._type.startsWith('WinRm')
+    }
 
     function richLogType(entry: LogEntry): string {
         return String(entry.values?._type ?? '').replace(/^"|"$/g, '')
@@ -492,6 +503,7 @@
         'KubernetesPodUpdated1',
         'KubernetesUnknownRequest1',
         'ResourceChanged1',
+        ...winRmLogTypes,
     ])
 
     const credentialChangeWording = {
@@ -828,6 +840,31 @@
                                                 {richEntry.credential_name}
                                             </strong>
                                         {/if}
+                                        {#if richEntry.bound_sid &&
+                                            !richEntry.previous_bound_sid}
+                                            ({richEntry._type ===
+                                            'CredentialDeleted1'
+                                                ? 'was bound to'
+                                                : 'bound to'}
+                                            <code>{richEntry.bound_sid}</code>)
+                                        {:else if richEntry.bound_sid &&
+                                            richEntry.previous_bound_sid &&
+                                            richEntry.bound_sid !==
+                                                richEntry.previous_bound_sid}
+                                            (binding changed from
+                                            <code
+                                                >{richEntry.previous_bound_sid}</code
+                                            >
+                                            to
+                                            <code>{richEntry.bound_sid}</code>)
+                                        {:else if richEntry.previous_bound_sid &&
+                                            !richEntry.bound_sid}
+                                            (binding to
+                                            <code
+                                                >{richEntry.previous_bound_sid}</code
+                                            >
+                                            removed)
+                                        {/if}
                                         {preposition}
                                         <UserBadge
                                             id={richEntry.user_id}
@@ -836,6 +873,13 @@
                                         {#if richEntry.via === 'self-service'}
                                             <span class="badge bg-secondary">
                                                 self-service
+                                            </span>
+                                        {:else if richEntry.via === 'auto-map'}
+                                            <span
+                                                class="badge bg-warning"
+                                                title="Created or bound by a login (the WinRM setting that maps Kerberos principals to users), not by a person."
+                                            >
+                                                automatic, no administrator
                                             </span>
                                         {/if}
                                     </div>
@@ -1076,6 +1120,10 @@
                                             {richEntry.response_status ??
                                                 'no response'}
                                         </span>
+                                    </div>
+                                {:else if richEntry && isWinRmEntry(richEntry)}
+                                    <div class="rich-entry">
+                                        <WinRmEntry entry={richEntry} />
                                     </div>
                                 {:else}
                                     <span class="text">
