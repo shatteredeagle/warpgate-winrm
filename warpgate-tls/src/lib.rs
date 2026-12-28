@@ -3,6 +3,7 @@ mod error;
 mod http_client;
 mod maybe_tls_stream;
 mod mode;
+mod pinning;
 mod rustls_helpers;
 mod rustls_root_certs;
 
@@ -14,6 +15,11 @@ pub use maybe_tls_stream::{
     UpgradableStream,
 };
 pub use mode::{TlsCryptoLevel, TlsMode};
+pub use pinning::{
+    CertificateSummary, FetchCertificateError, MAX_PINS, PinMismatch, PinnedVerifier,
+    certificate_sha256, fetch_server_certificate, format_fingerprint, parse_pins, pin_mismatch_in,
+    summarize_chain,
+};
 pub use rustls_helpers::{
     ClusterPeerVerifier, DummyTlsVerifier, HandshakeFuture, PossessionOnlyClientCertVerifier,
     PostQuantumPreferringServerConfig, ResolveServerCert, ServerVerification, SniCertResolver,
