@@ -15,6 +15,7 @@ const ADDRESS: { [K in TargetKindName]: (_: OptionsOf<K>) => string } = {
     Rdp: hostPort,
     Vnc: hostPort,
     Tcp: hostPort,
+    WinRm: hostPort,
 }
 
 export const DEFAULT_PORTS: { [K in TargetKindName]: number } = {
@@ -26,7 +27,11 @@ export const DEFAULT_PORTS: { [K in TargetKindName]: number } = {
     Rdp: 3389,
     Vnc: 5900,
     Tcp: 1234,
+    WinRm: 5986,
 }
+
+/** WinRM over plain HTTP (TLS mode disabled); {@link DEFAULT_PORTS}.WinRm is the HTTPS port */
+export const WINRM_HTTP_PORT = 5985
 
 function hostPort({ kind, host, port }: OptionsOf<PortKind>): string {
     const defaults: Partial<Record<TargetKindName, number>> = DEFAULT_PORTS

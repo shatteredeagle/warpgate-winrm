@@ -49,6 +49,7 @@
     import TargetSshOptions from './ssh/Options.svelte'
     import TargetTcpOptions from './tcp/Options.svelte'
     import TargetVncOptions from './vnc/Options.svelte'
+    import TargetWinRmOptions from './winrm/Options.svelte'
 
     interface Props {
         params: { id: string }
@@ -161,6 +162,7 @@
                         {#if target.options.kind === 'Ssh' ||
                             target.options.kind === 'MySql' ||
                             target.options.kind === 'Postgres' ||
+                            target.options.kind === 'WinRm' ||
                             target.options.kind === 'Kubernetes'}
                             <Loadable promise={api.getUsers()}>
                                 {#snippet children(users)}
@@ -302,6 +304,14 @@
 
                         {#if target.options.kind === 'Rdp'}
                             <TargetRdpOptions
+                                id={target.id}
+                                name={target.name}
+                                bind:options={target.options}
+                            />
+                        {/if}
+
+                        {#if target.options.kind === 'WinRm'}
+                            <TargetWinRmOptions
                                 id={target.id}
                                 name={target.name}
                                 bind:options={target.options}

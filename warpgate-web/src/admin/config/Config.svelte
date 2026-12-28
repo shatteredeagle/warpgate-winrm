@@ -30,6 +30,9 @@
         '/parameters/desktop': wrap({
             asyncComponent: () => import('./parameters/Desktop.svelte'),
         }),
+        '/parameters/winrm': wrap({
+            asyncComponent: () => import('./parameters/WinRm.svelte'),
+        }),
         '/parameters/session-approvals': wrap({
             asyncComponent: () =>
                 import('./parameters/SessionApprovals.svelte'),
@@ -111,6 +114,10 @@
         {
             title: 'RDP and VNC',
             href: '/config/parameters/desktop',
+        },
+        {
+            title: 'WinRM',
+            href: '/config/parameters/winrm',
         },
         { separator: true },
         {
