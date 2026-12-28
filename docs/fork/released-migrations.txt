@@ -1,0 +1,2 @@
+# Migrations that shipped in a fork release (one name per line, no .rs).
+# Append at every fork release; never remove or rename.

@@ -42,3 +42,7 @@ rustc-ice-*.txt
 .zed
 
 coverage.lcov
+
+# local-only pattern files for scripts/fork/check-history.sh
+.fork-forbidden-re
+.fork-identity-re
