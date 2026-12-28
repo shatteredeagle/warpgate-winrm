@@ -26,6 +26,7 @@ use warpgate_protocol_rdp::RdpProtocolServer;
 use warpgate_protocol_socks::SocksProtocolServer;
 use warpgate_protocol_ssh::SSHProtocolServer;
 use warpgate_protocol_vnc::VncProtocolServer;
+use warpgate_protocol_winrm::{WinRmHttpProtocolServer, WinRmProtocolServer, WinRmRuntime};
 
 use crate::config::{load_config, watch_config};
 use crate::listener_supervisor::{
@@ -60,6 +61,9 @@ async fn spawn_supervisor(
         ListenerSupervisor::new(name, factory, selector, status_registry).run(stream),
     ))
 }
+
+/// How long a stop waits for the database to take the audit rows still queued
+const AUDIT_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<()> {
     let version = warpgate_version();
@@ -170,6 +174,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                 enabled: true,
                 endpoint: c.store.http.listen.clone(),
                 proxy_protocol: c.store.http.proxy_protocol,
+                also: Vec::new(),
                 tls,
             }
         });
@@ -194,6 +199,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                 enabled: c.store.ssh.enable,
                 endpoint: c.store.ssh.listen.clone(),
                 proxy_protocol: c.store.ssh.proxy_protocol,
+                also: Vec::new(),
                 tls: Vec::new(),
             });
         supervisors.push(
@@ -218,6 +224,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                 enabled: c.store.socks.available(),
                 endpoint: c.store.socks.listen.clone(),
                 proxy_protocol: c.store.socks.proxy_protocol,
+                also: Vec::new(),
                 tls: Vec::new(),
             });
         supervisors.push(
@@ -254,6 +261,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                     enabled: c.store.$cfg.enable,
                     endpoint: c.store.$cfg.listen.clone(),
                     proxy_protocol: c.store.$cfg.proxy_protocol,
+                    also: Vec::new(),
                     tls: TlsPathPair::new(&base, &c.store.$cfg.certificate, &c.store.$cfg.key)
                         .into_iter()
                         .collect(),
@@ -275,6 +283,103 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     ));
     supervisors.push(tls_listener!("VNC", VncProtocolServer, vnc));
     supervisors.push(tls_listener!("RDP", RdpProtocolServer, rdp));
+
+    // The TLS listener (5986) and the plain-HTTP one (5985) share sessions,
+    // shells and the Kerberos keys. The runtime, with its background tasks, is
+    // created when the first of them binds: with WinRM disabled it never is.
+    let winrm_runtime = Arc::new(tokio::sync::OnceCell::<WinRmRuntime>::new());
+    {
+        let runtime = winrm_runtime.clone();
+        {
+            let status_registry = services.listener_status.clone();
+            let services = services.clone();
+            let runtime = runtime.clone();
+            let base = base.clone();
+            let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
+                let services = services.clone();
+                let runtime = runtime.clone();
+                async move {
+                    let runtime = runtime
+                        .get_or_init(|| WinRmRuntime::new(&services))
+                        .await
+                        .clone();
+                    WinRmProtocolServer::new(&services, runtime)
+                        .bind(address, proxy_protocol, tls)
+                        .await
+                }
+                .boxed()
+            });
+            let selector: ConfigSelector<WarpgateConfig> =
+                Arc::new(move |c: &WarpgateConfig| ListenerParams {
+                    enabled: c.store.winrm.enable,
+                    endpoint: c.store.winrm.listen.clone(),
+                    proxy_protocol: c.store.winrm.proxy_protocol,
+                    also: c.store.winrm.listen_also.clone(),
+                    // the first pair is the default, the rest are chosen by SNI
+                    tls: TlsPathPair::new(&base, &c.store.winrm.certificate, &c.store.winrm.key)
+                        .into_iter()
+                        .chain(
+                            c.store.winrm.sni_certificates.iter().filter_map(|sni| {
+                                TlsPathPair::new(&base, &sni.certificate, &sni.key)
+                            }),
+                        )
+                        .collect(),
+                });
+            supervisors.push(
+                spawn_supervisor(
+                    "WinRM",
+                    true,
+                    factory,
+                    selector,
+                    &config_rx,
+                    status_registry,
+                )
+                .await?,
+            );
+        }
+        {
+            let status_registry = services.listener_status.clone();
+            let services = services.clone();
+            let factory: ServerFactory = Arc::new(move |address, proxy_protocol, tls| {
+                let services = services.clone();
+                let runtime = runtime.clone();
+                async move {
+                    let runtime = runtime
+                        .get_or_init(|| WinRmRuntime::new(&services))
+                        .await
+                        .clone();
+                    WinRmHttpProtocolServer::new(&services, runtime)
+                        .bind(address, proxy_protocol, tls)
+                        .await
+                }
+                .boxed()
+            });
+            let selector: ConfigSelector<WarpgateConfig> =
+                Arc::new(move |c: &WarpgateConfig| ListenerParams {
+                    enabled: c.store.winrm.enable && c.store.winrm.http_listen.is_some(),
+                    endpoint: c
+                        .store
+                        .winrm
+                        .http_listen
+                        .clone()
+                        .unwrap_or_else(|| c.store.winrm.listen.clone()),
+                    proxy_protocol: c.store.winrm.proxy_protocol,
+                    also: c.store.winrm.http_listen_also.clone(),
+                    tls: Vec::new(),
+                });
+            supervisors.push(
+                spawn_supervisor(
+                    "WinRM HTTP",
+                    false,
+                    factory,
+                    selector,
+                    &config_rx,
+                    status_registry,
+                )
+                .await?,
+            );
+        }
+    }
 
     tokio::spawn({
         let services = services.clone();
@@ -343,9 +448,25 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
     }
 
     let cleanup = async {
+        // the shells of the sessions this node opened are closed on the targets
+        // while the cluster still knows the node
+        if let Some(runtime) = winrm_runtime.get() {
+            let bound = warpgate_protocol_winrm::cleanup::SESSION_BUDGET;
+            if tokio::time::timeout(bound, runtime.shutdown())
+                .await
+                .is_err()
+            {
+                warn!("WinRM shells were still being closed when the stop was cut short");
+            }
+        }
         services.recordings.shutdown().await;
         if let Err(error) = services.cluster.shutdown().await {
             warn!(%error, "Failed to deregister cluster node");
+        }
+        // the closes above are audit rows still in the queue: the process must
+        // not end before the database has them
+        if !warpgate_core::logging::drain_database_logger(AUDIT_DRAIN_BOUND).await {
+            warn!("Audit rows were still waiting for the database when the stop was cut short");
         }
     };
 

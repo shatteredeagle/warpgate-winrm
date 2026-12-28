@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures::future::BoxFuture;
-use futures::{Stream, StreamExt};
+use futures::{FutureExt, Stream, StreamExt};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -40,6 +40,9 @@ pub struct ListenerParams {
     pub enabled: bool,
     pub endpoint: ListenEndpoint,
     pub proxy_protocol: bool,
+    /// Extra endpoints served by the same handler as `endpoint`. Binding one
+    /// is best effort: a failure is a warning and never stops the listener.
+    pub also: Vec<ListenEndpoint>,
     /// TLS pairs the listener serves (main + SNI). Empty for non-TLS protocols.
     pub tls: Vec<TlsPathPair>,
 }
@@ -238,10 +241,17 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
         info!(name = self.name, endpoint = ?desired.endpoint, "Binding listener");
         // Phase 1: bind. A bind failure is non-fatal — leave the listener stopped
         // (`task` = None) so it retries on the next config or certificate change.
-        match (self.factory)(desired.endpoint.clone(), desired.proxy_protocol, tls).await {
+        match (self.factory)(
+            desired.endpoint.clone(),
+            desired.proxy_protocol,
+            tls.clone(),
+        )
+        .await
+        {
             // Phase 2: drive the accept loop in its own task. If it ends, the task
             // branch of `run` restarts the listener.
             Ok(accept_loop) => {
+                let accept_loop = self.with_extra_endpoints(desired, &tls, accept_loop).await;
                 *task = Some(tokio::spawn(accept_loop));
                 self.report_status(
                     ListenerState::Listening,
@@ -262,6 +272,49 @@ impl<C: Send + 'static> ListenerSupervisor<C> {
                 .await;
             }
         }
+    }
+
+    /// Binds the extra endpoints of `desired` with the same factory and
+    /// returns a future that drives them together with the main accept loop.
+    /// Dropping (aborting) the returned future closes them all. An extra
+    /// endpoint that cannot be bound (no IPv6 on the host, address in use) or
+    /// whose accept loop ends is a warning: the main endpoint is unaffected.
+    async fn with_extra_endpoints(
+        &self,
+        desired: &ListenerParams,
+        tls: &[TlsCertificateAndPrivateKey],
+        main_loop: BoxFuture<'static, Result<()>>,
+    ) -> BoxFuture<'static, Result<()>> {
+        if desired.also.is_empty() {
+            return main_loop;
+        }
+        let mut extras = tokio::task::JoinSet::new();
+        for endpoint in &desired.also {
+            if *endpoint == desired.endpoint {
+                continue;
+            }
+            match (self.factory)(endpoint.clone(), desired.proxy_protocol, tls.to_vec()).await {
+                Ok(extra_loop) => {
+                    let name = self.name;
+                    let address = endpoint.address();
+                    extras.spawn(async move {
+                        match extra_loop.await {
+                            Ok(()) => warn!(name, %address, "The extra listen address stopped accepting"),
+                            Err(error) => warn!(name, %address, %error, "The extra listen address stopped accepting"),
+                        }
+                    });
+                }
+                Err(error) => {
+                    warn!(name = self.name, address = %endpoint.address(), %error, "Could not listen on the extra address; continuing without it");
+                }
+            }
+        }
+        // `extras` lives inside the returned future, so aborting it aborts them
+        async move {
+            let _extras = extras;
+            main_loop.await
+        }
+        .boxed()
     }
 
     /// Watch the parent directories of the desired cert/key files (robust to
@@ -399,6 +452,7 @@ mod tests {
             enabled,
             endpoint: endpoint(port),
             proxy_protocol: false,
+            also: Vec::new(),
             tls: vec![],
         }
     }
@@ -485,6 +539,120 @@ mod tests {
         cfg_tx.send(params(2202, true)).unwrap();
         assert_eq!(next_start(&mut starts_rx).await.0.port(), 2202);
 
+        handle.abort();
+    }
+
+    /// Factory that really binds each endpoint, reports its bound address and
+    /// answers every connection with "ok".
+    fn serving_factory(bound: tokio::sync::mpsc::UnboundedSender<SocketAddr>) -> ServerFactory {
+        Arc::new(move |endpoint: ListenEndpoint, _proxy_protocol, _tls| {
+            let bound = bound.clone();
+            async move {
+                let listener = tokio::net::TcpListener::bind(endpoint.address()).await?;
+                let _ = bound.send(listener.local_addr()?);
+                Ok(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await?;
+                        tokio::spawn(async move {
+                            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, b"ok").await;
+                        });
+                    }
+                }
+                .boxed())
+            }
+            .boxed()
+        })
+    }
+
+    async fn ask(address: SocketAddr) -> String {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut answer = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut answer)
+            .await
+            .unwrap();
+        answer
+    }
+
+    #[tokio::test]
+    async fn extra_endpoints_are_served_by_the_same_handler() {
+        if std::net::TcpListener::bind("[::1]:0").is_err() {
+            eprintln!("SKIPPED the [::1] half: this machine has no usable IPv6 loopback");
+            return;
+        }
+        let (bound_tx, mut bound_rx) = unbounded_channel();
+        let selector: ConfigSelector<ListenerParams> = Arc::new(|p: &ListenerParams| p.clone());
+        let mut desired = params(0, true);
+        desired.also = vec![ListenEndpoint::from(SocketAddr::from((
+            std::net::Ipv6Addr::LOCALHOST,
+            0,
+        )))];
+        let (_cfg_tx, cfg_rx) = watch::channel(desired);
+        let supervisor =
+            ListenerSupervisor::new("test", serving_factory(bound_tx), selector, registry());
+        let handle = tokio::spawn(supervisor.run(WatchStream::new(cfg_rx)));
+
+        let main = next_start(&mut bound_rx).await;
+        let extra = next_start(&mut bound_rx).await;
+        assert!(main.is_ipv4() && extra.is_ipv6());
+        assert_eq!(ask(main).await, "ok");
+        assert_eq!(ask(extra).await, "ok");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn extra_endpoints_follow_a_config_change_and_close_with_the_listener() {
+        let (starts_tx, mut starts_rx) = unbounded_channel();
+        let factory = counting_factory(starts_tx, Arc::new(AtomicBool::new(false)));
+        let selector: ConfigSelector<ListenerParams> = Arc::new(|p: &ListenerParams| p.clone());
+        let (cfg_tx, cfg_rx) = watch::channel(params(2301, true));
+        let supervisor = ListenerSupervisor::new("test", factory, selector, registry());
+        let handle = tokio::spawn(supervisor.run(WatchStream::new(cfg_rx)));
+        let (_, main_stopped) = next_start(&mut starts_rx).await;
+
+        // adding an extra address restarts the listener: the main one again,
+        // then the extra, and the old accept loop is gone
+        let mut with_extra = params(2301, true);
+        with_extra.also = vec![endpoint(2302)];
+        cfg_tx.send(with_extra.clone()).unwrap();
+        assert_eq!(next_start(&mut starts_rx).await.0.port(), 2301);
+        let (extra, extra_stopped) = next_start(&mut starts_rx).await;
+        assert_eq!(extra.port(), 2302);
+        timeout(Duration::from_secs(5), main_stopped)
+            .await
+            .unwrap()
+            .unwrap_err();
+
+        // removing it restarts again, and the extra loop is dropped with it
+        cfg_tx.send(params(2301, true)).unwrap();
+        assert_eq!(next_start(&mut starts_rx).await.0.port(), 2301);
+        timeout(Duration::from_secs(5), extra_stopped)
+            .await
+            .unwrap()
+            .unwrap_err();
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_extra_endpoint_only_warns() {
+        let (bound_tx, mut bound_rx) = unbounded_channel();
+        // an address that is taken, so the extra bind fails with EADDRINUSE
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut desired = params(0, true);
+        desired.also = vec![ListenEndpoint::from(taken.local_addr().unwrap())];
+        let selector: ConfigSelector<ListenerParams> = Arc::new(|p: &ListenerParams| p.clone());
+        let status = registry();
+        let (_cfg_tx, cfg_rx) = watch::channel(desired);
+        let supervisor =
+            ListenerSupervisor::new("test", serving_factory(bound_tx), selector, status.clone());
+        let handle = tokio::spawn(supervisor.run(WatchStream::new(cfg_rx)));
+
+        let main = next_start(&mut bound_rx).await;
+        assert_eq!(ask(main).await, "ok");
+        expect_no_start(&mut bound_rx).await;
+        assert!(matches!(
+            status.lock().await.get("test").unwrap().state,
+            ListenerState::Listening
+        ));
         handle.abort();
     }
 
@@ -596,6 +764,7 @@ mod tests {
             enabled: true,
             endpoint: endpoint(8443),
             proxy_protocol: false,
+            also: Vec::new(),
             tls: vec![TlsPathPair {
                 certificate: "/etc/warpgate/tls.crt".into(),
                 key: "/etc/warpgate/tls.key".into(),

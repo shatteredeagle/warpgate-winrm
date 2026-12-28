@@ -10518,6 +10518,7 @@ dependencies = [
  "warpgate-protocol-socks",
  "warpgate-protocol-ssh",
  "warpgate-protocol-vnc",
+ "warpgate-protocol-winrm",
  "warpgate-tls",
  "yaml_serde",
 ]
