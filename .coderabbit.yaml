@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!**/package-lock.json"
+    - "!**/openapi-schema.json"
+    - "!config-schema.json"
+    - "!gitops-schema.json"
+    - "!vendor/**"
+    - "!**/tests/fixtures/**"
+    - "!**/*.pac"
+  path_instructions:
+    - path: "warpgate-protocol-winrm/**"
+      instructions: >
+        Security-sensitive WinRM proxy. Prioritise: fail-closed behaviour
+        (anything that cannot be decoded or audited must be refused), secret
+        handling (zeroize, never log credentials), authentication and
+        channel-binding checks, and resource bounds (message size caps, queues).
+    - path: "warpgate-admin/**"
+      instructions: "Check authorization on every admin API route and input validation."
+chat:
+  auto_reply: true
