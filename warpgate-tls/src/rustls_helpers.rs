@@ -105,15 +105,20 @@ impl SniCertResolver {
     }
 }
 
+impl SniCertResolver {
+    /// The certificate served for `server_name` (the fallback for no name or
+    /// an unknown one). The same choice [`ResolvesServerCert::resolve`] makes,
+    /// for callers that need to know it after the handshake.
+    pub fn select(&self, server_name: Option<&str>) -> &Arc<CertifiedKey> {
+        server_name
+            .and_then(|name| self.by_name.get(name))
+            .unwrap_or(&self.fallback)
+    }
+}
+
 impl ResolvesServerCert for SniCertResolver {
     fn resolve(&self, client_hello: ClientHello) -> Option<Arc<CertifiedKey>> {
-        Some(
-            client_hello
-                .server_name()
-                .and_then(|name| self.by_name.get(name))
-                .unwrap_or(&self.fallback)
-                .clone(),
-        )
+        Some(self.select(client_hello.server_name()).clone())
     }
 }
 
