@@ -262,6 +262,8 @@ WMI/CIM over WS-Man (`Get-CimInstance -ComputerName`, `wmic /node`, `Invoke-CimM
 | `negotiate` without `kdc_url` | NTLM | A target Kerberos cannot reach; weak on plain HTTP |
 | `ask_at_connect` | HTTP Basic over TLS, with a password the user supplies at connect time | Warpgate must not store the Windows password at all, see "Ask at connect" below |
 
+**Servers that only offer plain HTTP (5985).** `basic` and `ask_at_connect` both need an HTTPS listener on the target, because Warpgate never sends a Windows password over plain HTTP. For a domain server that only has the default HTTP listener, use `negotiate` with `kdc_url`, `tls.mode` `disabled` and port `5985`. Nothing on the server changes; Warpgate needs a route to the KDC (TCP 88), and the account name must be written `user@domain.example.com` (not `DOMAIN\user`). The password is stored in Warpgate for as long as the target holds it. `ask_at_connect` with Negotiate is not available yet.
+
 `kdc_url`, `spn_host` and `allow_ntlm_fallback` belong to `negotiate` and sit inside `auth`. (An RDP target's `kdc_url` also makes its connection use Kerberos only and fail when Kerberos does; only a WinRM target can allow the NTLM fallback.)
 
 For `negotiate`:
