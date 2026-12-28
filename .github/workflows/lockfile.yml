@@ -10,6 +10,7 @@ concurrency:
 
 jobs:
   integrity:
+    if: github.repository == 'warp-tech/warpgate'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
@@ -28,6 +29,7 @@ jobs:
           fi
 
   actions:
+    if: github.repository == 'warp-tech/warpgate'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
