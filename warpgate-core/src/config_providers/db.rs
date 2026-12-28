@@ -893,6 +893,25 @@ impl ConfigProvider for DatabaseConfigProvider {
                 )
             }),
 
+            AuthCredential::KerberosPrincipal { principal_key } => {
+                entities::KerberosCredential::pick_credential(
+                    user_model
+                        .find_related(entities::KerberosCredential::Entity)
+                        .filter(entities::KerberosCredential::key_filter(principal_key))
+                        .order_by_asc(entities::KerberosCredential::Column::Id)
+                        .all(db)
+                        .await?,
+                    principal_key,
+                )
+                .map(|c| {
+                    StoredCredential::new(
+                        StoredCredentialKind::KerberosPrincipal,
+                        c.id,
+                        StoredCredentialFingerprint::of_stored_verifier(c.principal_key.as_bytes()),
+                    )
+                })
+            }
+
             _ => return Err(WarpgateError::InvalidCredentialType),
         };
 

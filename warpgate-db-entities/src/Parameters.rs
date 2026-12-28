@@ -27,6 +27,45 @@ pub enum TargetClickAction {
     ShowInstructions,
 }
 
+/// How decoded PowerShell command text appears in WinRM audit events.
+#[derive(
+    Debug, PartialEq, Eq, Serialize, Deserialize, Clone, Copy, Default, Enum, EnumIter, DeriveActiveEnum,
+)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(32))")]
+pub enum WinRmCommandText {
+    /// The decoded text, with obvious secrets replaced by `[redacted]`. Pattern
+    /// based, so it is a net with holes, not a guarantee.
+    #[default]
+    #[sea_orm(string_value = "Redacted")]
+    Redacted,
+    /// The decoded text as sent. Secrets typed into scripts reach the audit log.
+    #[sea_orm(string_value = "Full")]
+    Full,
+    /// Only what a command is (its name, length and hash), never its text.
+    #[sea_orm(string_value = "Off")]
+    Off,
+}
+
+/// The WinRM settings read by the protocol server on its hot paths.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct WinRmPolicy {
+    pub command_text: WinRmCommandText,
+    pub auto_map_username: bool,
+    pub cleanup_on_kill: bool,
+    pub cleanup_on_expiry: bool,
+}
+
+impl Default for WinRmPolicy {
+    fn default() -> Self {
+        Self {
+            command_text: WinRmCommandText::Redacted,
+            auto_map_username: false,
+            cleanup_on_kill: true,
+            cleanup_on_expiry: false,
+        }
+    }
+}
+
 /// How the portal decides whether targets open in a new browser tab.
 #[derive(Debug, PartialEq, Eq, Serialize, Clone, Copy, Enum, EnumIter, DeriveActiveEnum)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(32))")]
@@ -350,6 +389,13 @@ pub struct Model {
     pub record_scp: bool,
     /// Whether keystrokes are kept in desktop session recordings.
     pub record_desktop_keyboard_input: bool,
+    /// Whether WinRM request/response bodies (and the PowerShell terminal
+    /// recordings) are kept in session recordings; off keeps metadata only.
+    pub record_winrm_bodies: bool,
+    pub winrm_command_text: WinRmCommandText,
+    pub winrm_auto_map_username: bool,
+    pub winrm_cleanup_shells_on_kill: bool,
+    pub winrm_cleanup_shells_on_expiry: bool,
     /// Frame rate limit for desktop session recordings (1-30)
     pub desktop_recording_frame_rate: i16,
     pub tutorial_dismissed: bool,
@@ -612,6 +658,27 @@ impl Entity {
             services,
         })
     }
+
+    /// Reads only the WinRM policy columns; the full row includes the logo
+    /// and the host keys.
+    pub async fn winrm_policy(db: &DatabaseConnection) -> Result<WinRmPolicy, DbErr> {
+        let (command_text, auto_map_username, cleanup_on_kill, cleanup_on_expiry) = Self::find()
+            .select_only()
+            .column(Column::WinrmCommandText)
+            .column(Column::WinrmAutoMapUsername)
+            .column(Column::WinrmCleanupShellsOnKill)
+            .column(Column::WinrmCleanupShellsOnExpiry)
+            .into_tuple()
+            .one(db)
+            .await?
+            .ok_or_else(missing_row)?;
+        Ok(WinRmPolicy {
+            command_text,
+            auto_map_username,
+            cleanup_on_kill,
+            cleanup_on_expiry,
+        })
+    }
 }
 
 fn missing_row() -> DbErr {
@@ -714,6 +781,11 @@ mod tests {
             max_api_token_duration_seconds: None,
             record_scp: true,
             record_desktop_keyboard_input: true,
+            record_winrm_bodies: true,
+            winrm_command_text: WinRmCommandText::Redacted,
+            winrm_auto_map_username: false,
+            winrm_cleanup_shells_on_kill: true,
+            winrm_cleanup_shells_on_expiry: false,
             desktop_recording_frame_rate: 30,
             admin_approval_timeout_seconds: None,
             admin_approval_grace_period_seconds: None,

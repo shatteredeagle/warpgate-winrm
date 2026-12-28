@@ -123,6 +123,12 @@ mod m00115_sso_providers_permission;
 mod m00116_sso_subject_binding;
 mod m00117_desktop_password_prompt;
 mod m00118_desktop_recording_frame_rate;
+mod m50001_kerberos_credentials;
+mod m50002_winrm_parameters;
+mod m50003_winrm_cluster_state;
+mod m50004_winrm_shell_needs_credential;
+#[cfg(test)]
+mod test_db;
 
 pub(crate) mod helpers;
 
@@ -250,6 +256,10 @@ impl MigratorTrait for Migrator {
             Box::new(m00116_sso_subject_binding::Migration),
             Box::new(m00117_desktop_password_prompt::Migration),
             Box::new(m00118_desktop_recording_frame_rate::Migration),
+            Box::new(m50001_kerberos_credentials::Migration),
+            Box::new(m50002_winrm_parameters::Migration),
+            Box::new(m50003_winrm_cluster_state::Migration),
+            Box::new(m50004_winrm_shell_needs_credential::Migration),
         ]
     }
 }
@@ -381,7 +391,7 @@ pub(crate) async fn migrate_up_to(db: &DatabaseConnection, name: &str) {
         .unwrap();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use sea_orm::SqlxSqliteConnector;
     use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};

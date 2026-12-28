@@ -20,7 +20,7 @@ use warpgate_common::{
 use warpgate_db_entities::{SessionApprovalRequest, TargetSession, UserSession};
 
 use crate::rate_limiting::{RateLimiterRegistry, RateLimiterStackHandle};
-use crate::{AuthStateStore, CachedParameter, SessionHandle, WarpgateServerHandle};
+use crate::{AuthStateStore, CachedParameter, CloseCause, SessionHandle, WarpgateServerHandle};
 
 pub struct State {
     pub user_sessions: HashMap<UserSessionId, Arc<Mutex<UserSessionState>>>,
@@ -200,7 +200,11 @@ impl State {
     }
 
     // close matching live sessions
-    pub async fn close_local_sessions(this: &Arc<Mutex<Self>>, scope: &SessionsFilter) {
+    pub async fn close_local_sessions(
+        this: &Arc<Mutex<Self>>,
+        scope: &SessionsFilter,
+        cause: CloseCause,
+    ) {
         let user_states = this
             .lock()
             .await
@@ -211,7 +215,7 @@ impl State {
         for (id, state) in user_states {
             let state = state.lock().await;
             if scope.includes(id, state.user_info.as_ref().map(|user| user.id)) {
-                state.handle.close();
+                state.handle.close_for(cause);
             }
         }
     }
@@ -296,8 +300,12 @@ impl SharedSessionHandle {
     }
 
     pub fn close(&self) {
+        self.close_for(CloseCause::Requested);
+    }
+
+    pub fn close_for(&self, cause: CloseCause) {
         match self.inner.lock() {
-            Ok(mut handle) => handle.close(),
+            Ok(mut handle) => handle.close_for(cause),
             Err(error) => error!(%error, "Could not lock session close handle"),
         }
     }

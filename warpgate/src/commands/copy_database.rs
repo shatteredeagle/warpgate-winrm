@@ -39,6 +39,9 @@ macro_rules! with_every_table_in_order {
             UserSession,
             TargetSession,
             KubernetesSession,
+            WinRmSession,
+            WinRmSessionPresence,
+            WinRmShell,
             Recording,
             TicketRequest,
             TargetRoleAssignment,
@@ -49,6 +52,7 @@ macro_rules! with_every_table_in_order {
             PublicKeyCredential,
             OtpCredential,
             SsoCredential,
+            KerberosCredential,
             CertificateCredential,
             SessionApprovalRequest,
         ];
