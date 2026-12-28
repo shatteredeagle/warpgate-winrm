@@ -4,6 +4,9 @@ reviews:
   profile: chill
   high_level_summary: true
   poem: false
+  auto_review:
+    base_branches:
+      - ".*"
   path_filters:
     - "!**/Cargo.lock"
     - "!**/package-lock.json"
