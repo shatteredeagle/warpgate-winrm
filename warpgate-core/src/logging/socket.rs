@@ -33,6 +33,7 @@ where
         if !got_socket || values.contains_key(&SKIP_KEY) {
             return;
         }
+        values.escape_control_chars();
         values.insert("target", target);
         #[allow(
             clippy::unwrap_used,

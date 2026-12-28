@@ -62,6 +62,8 @@ where
             values.remove("_type");
         }
 
+        values.escape_control_chars();
+
         // Extract message before moving values
         let message = values.remove("message").unwrap_or_default();
         #[allow(clippy::unwrap_used, reason = "never fails")]
