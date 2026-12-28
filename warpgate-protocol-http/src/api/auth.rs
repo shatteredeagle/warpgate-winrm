@@ -190,7 +190,7 @@ impl From<AuthResult> for ApiAuthState {
                     Some(CredentialKind::Sso) => Self::SsoNeeded,
                     Some(CredentialKind::WebUserApproval) => Self::WebUserApprovalNeeded,
                     Some(CredentialKind::PublicKey) => Self::PublicKeyNeeded,
-                    Some(CredentialKind::Certificate) => {
+                    Some(CredentialKind::Certificate | CredentialKind::KerberosPrincipal) => {
                         // Certificate authentication is not supported for HTTP protocol
                         // This credential type is primarily for Kubernetes
                         Self::Failed

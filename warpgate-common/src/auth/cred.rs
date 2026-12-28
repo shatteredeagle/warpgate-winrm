@@ -36,6 +36,9 @@ pub enum CredentialKind {
     Sso,
     #[serde(rename = "web")]
     WebUserApproval,
+    /// A Kerberos principal proven by a ticket (WinRM only)
+    #[serde(rename = "kerberos")]
+    KerberosPrincipal,
 }
 
 impl CredentialKind {
@@ -47,6 +50,7 @@ impl CredentialKind {
             Self::Totp => "one-time password",
             Self::Sso => "SSO",
             Self::WebUserApproval => "in-browser approval",
+            Self::KerberosPrincipal => "Kerberos principal",
         }
     }
 }
@@ -94,6 +98,12 @@ pub enum AuthCredential {
         identity: SsoIdentity,
     },
     WebUserApproval,
+    /// A principal authenticated by a Kerberos ticket. `principal_key` is the
+    /// normalized `user@REALM` (user part lower-cased, realm upper-cased, ASCII
+    /// case only) the stored credentials are matched by.
+    KerberosPrincipal {
+        principal_key: String,
+    },
 }
 
 /// A verified SSO login
@@ -137,6 +147,7 @@ impl AuthCredential {
             Self::Otp { .. } => CredentialKind::Totp,
             Self::Sso { .. } => CredentialKind::Sso,
             Self::WebUserApproval => CredentialKind::WebUserApproval,
+            Self::KerberosPrincipal { .. } => CredentialKind::KerberosPrincipal,
         }
     }
 
@@ -176,6 +187,7 @@ pub enum StoredCredentialKind {
     PublicKey,
     Totp,
     Sso,
+    KerberosPrincipal,
 }
 
 impl StoredCredentialKind {
@@ -185,6 +197,7 @@ impl StoredCredentialKind {
             Self::PublicKey => CredentialKind::PublicKey,
             Self::Totp => CredentialKind::Totp,
             Self::Sso => CredentialKind::Sso,
+            Self::KerberosPrincipal => CredentialKind::KerberosPrincipal,
         }
     }
 
@@ -237,6 +250,7 @@ impl StoredCredential {
             StoredCredentialKind::PublicKey => 2,
             StoredCredentialKind::Totp => 3,
             StoredCredentialKind::Sso => 4,
+            StoredCredentialKind::KerberosPrincipal => 5,
         });
         out.extend_from_slice(self.id.as_bytes());
         out.extend_from_slice(self.fingerprint.bytes());
@@ -353,6 +367,7 @@ mod tests {
             StoredCredentialKind::PublicKey,
             StoredCredentialKind::Totp,
             StoredCredentialKind::Sso,
+            StoredCredentialKind::KerberosPrincipal,
         ];
         let digests: HashSet<_> = kinds
             .into_iter()

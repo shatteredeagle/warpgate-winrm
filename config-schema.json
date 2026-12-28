@@ -141,6 +141,30 @@
         "listen": "[::]:5900",
         "proxy_protocol": false
       }
+    },
+    "winrm": {
+      "$ref": "#/$defs/WinRmConfig",
+      "default": {
+        "ask_at_connect_enabled": true,
+        "certificate": "",
+        "enable": false,
+        "external_host": null,
+        "external_port": null,
+        "http_listen": null,
+        "kerberos": {
+          "keytab_path": "",
+          "keytab_secret": "",
+          "realm_aliases": {},
+          "require_pac": true,
+          "spns": [],
+          "tls_channel_binding": "auto"
+        },
+        "key": "",
+        "listen": "[::]:5986",
+        "proxy_protocol": false,
+        "session_max_age": "12h",
+        "sni_certificates": []
+      }
     }
   },
   "$defs": {
@@ -202,14 +226,23 @@
       ]
     },
     "CredentialKind": {
-      "type": "string",
-      "enum": [
-        "password",
-        "publickey",
-        "certificate",
-        "otp",
-        "sso",
-        "web"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "password",
+            "publickey",
+            "certificate",
+            "otp",
+            "sso",
+            "web"
+          ]
+        },
+        {
+          "description": "A Kerberos principal proven by a ticket (WinRM only)",
+          "type": "string",
+          "const": "kerberos"
+        }
       ]
     },
     "CustomProviderConfig": {
@@ -1038,6 +1071,15 @@
           "items": {
             "$ref": "#/$defs/CredentialKind"
           }
+        },
+        "winrm": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          }
         }
       }
     },
@@ -1086,6 +1128,164 @@
           "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
           "type": "boolean",
           "default": false
+        }
+      }
+    },
+    "WinRmChannelBinding": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "required",
+            "when_present"
+          ]
+        },
+        {
+          "description": "`required` when `http_listen` is set, `when_present` otherwise",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "WinRmConfig": {
+      "description": "WinRM / PowerShell remoting. Limits are fixed, and the policies that\nadministrators change at run time (command text in the audit log, automatic\nuser mapping, shell cleanup) are settings of the admin UI (Config >\nWinRM), not keys of this file.",
+      "type": "object",
+      "properties": {
+        "ask_at_connect_enabled": {
+          "description": "Kill-switch for targets that ask for the account password at connect\n(`auth.kind: ask_at_connect`). When off, such a target can still be\nsaved (the setting is a file key, read at run time), but Warpgate\nrefuses to accept a supplied password and to use one for it, and wipes\nthe ones it holds. Read again on every check.",
+          "type": "boolean",
+          "default": true
+        },
+        "certificate": {
+          "type": "string",
+          "default": ""
+        },
+        "enable": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "external_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "http_listen": {
+          "description": "Plain-HTTP listener (conventionally `0.0.0.0:5985`). Off unless set.\nIt accepts only Negotiate/Kerberos with message-level encryption\n(Basic is refused) and needs a keytab (`kerberos.keytab_path` or\n`kerberos.keytab_secret`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListenEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "http_listen_also": {
+          "description": "More addresses the plain-HTTP listener also binds, with the same\nrules as `listen_also`. Ignored while `http_listen` is not set.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListenEndpoint"
+          }
+        },
+        "kerberos": {
+          "description": "Kerberos/Negotiate for WinRM clients (both listeners)",
+          "$ref": "#/$defs/WinRmKerberosConfig",
+          "default": {
+            "keytab_path": "",
+            "keytab_secret": "",
+            "realm_aliases": {},
+            "require_pac": true,
+            "spns": [],
+            "tls_channel_binding": "auto"
+          }
+        },
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "listen": {
+          "$ref": "#/$defs/ListenEndpoint",
+          "default": "[::]:5986"
+        },
+        "listen_also": {
+          "description": "More addresses the TLS listener also binds, served by the same\nhandler as `listen` (for example `['[::1]:5986']` next to\n`127.0.0.1:5986`, so `localhost` works whichever family a client tries\nfirst). A failure to bind one of these (no IPv6 on the host, address in\nuse) is logged as a warning and does not stop the listener; a failure\nto bind `listen` itself does. Read when the listener starts, and a\nchange rebinds it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListenEndpoint"
+          }
+        },
+        "proxy_protocol": {
+          "description": "Accept HAProxy PROXY protocol v1/v2 headers from the listener's peer.",
+          "type": "boolean",
+          "default": false
+        },
+        "session_max_age": {
+          "description": "How long a correlated WinRM session takes in new connections. A\nconnection that arrives after the session is older than this opens a\nsession of its own (and a new approval, where the target needs one);\nthe connections the old session already has, and their shells and\ncommands, are not cut off, and the session ends once it has been idle.\nOn a cluster this holds on every node. Read again on every check, so a\nchange applies to open sessions too.",
+          "type": "string",
+          "default": "12h"
+        },
+        "sni_certificates": {
+          "description": "More certificates for the TLS listener, chosen by the TLS server name\n(SNI) the client asks for, in the same shape as `http.sni_certificates`.\nA certificate is used for the names in its subject alternative names;\n`certificate` / `key` remain the default for clients that send no name\nor an unknown one. Kerberos channel bindings follow the certificate\nthat was actually presented.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SniCertificateConfig"
+          }
+        }
+      }
+    },
+    "WinRmKerberosConfig": {
+      "description": "Kerberos acceptor settings for WinRM clients.",
+      "type": "object",
+      "properties": {
+        "keytab_path": {
+          "description": "MIT keytab holding the AES keys of the service principals, e.g.\n`HTTP/warpgate.example.com@EXAMPLE.COM`. Read at startup and again when\nthe file or this section changes (the file is checked every few\nseconds). The file must not be readable by other users (Warpgate\nrestricts it to its own user unless `--skip-securing-files` is given,\nand refuses to load it while others can still read it). Set exactly one\nof `keytab_path` and `keytab_secret`; neither disables Kerberos.",
+          "type": "string",
+          "default": ""
+        },
+        "keytab_secret": {
+          "description": "Alternative to `keytab_path`: a secret reference\n(`secret://backend/mount/path#field`) to a KV field that holds the\nkeytab, base64 encoded. Resolved through the configured secret backend\nat startup, when this section changes and every few minutes.",
+          "type": "string",
+          "default": ""
+        },
+        "realm_aliases": {
+          "description": "Extra realm names treated as a realm of the keytab: only dotless\nNetBIOS-style names, which is what Windows clients send for the domain\nwhen they log in as `EXAMPLE\\alice`: `{\"EXAMPLE\": \"EXAMPLE.TEST\"}`. A name with a dot\nis refused when the config loads, and so are two names that differ only\nin letter case. All realm names (the keytab's, the aliases', the realm in\na ticket and in the stored credentials) are compared ignoring letter\ncase, and the realm a ticket maps to is stored in upper case.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "require_pac": {
+          "description": "A Kerberos credential bound to an account SID (see the credential's\n\"bound SID\") is only accepted for tickets whose PAC carries that SID.\nWith `require_pac` on (default), a ticket without a usable PAC is\nrefused for such a credential; off, it is accepted by name alone, as\nfor a credential that is not bound. KDCs that never write a PAC (MIT,\nHeimdal) cannot be used with bound credentials while this is on.",
+          "type": "boolean",
+          "default": true
+        },
+        "spns": {
+          "description": "Service principals (`HTTP/host`, `HOST/host`, with or without realm)\nto accept; empty accepts every AES key in the keytab.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "tls_channel_binding": {
+          "description": "Whether a Kerberos login on the TLS listener must be bound to its TLS\nconnection (RFC 4121 channel bindings, `tls-server-end-point`).\nWindows clients send the binding over HTTPS. `auto` (default) requires\nit when `http_listen` is set and accepts logins without one\notherwise; `required` and `when_present` force either way. A login\nwithout a binding could have been made for the plain-HTTP listener,\nwhere an on-path attacker can capture it; a binding that does not\nmatch this listener's certificate is always refused.",
+          "$ref": "#/$defs/WinRmChannelBinding",
+          "default": "auto"
         }
       }
     }

@@ -226,6 +226,7 @@ pub enum Protocol {
     Vnc,
     Rdp,
     Socks,
+    WinRm,
 }
 
 impl Protocol {
@@ -243,6 +244,7 @@ impl Protocol {
             Self::Vnc => "VNC",
             Self::Rdp => "RDP",
             Self::Socks => "SOCKS",
+            Self::WinRm => "WinRM",
         }
     }
 
@@ -259,6 +261,7 @@ impl Protocol {
                 | (Self::Vnc, TargetKind::Vnc)
                 | (Self::Rdp, TargetKind::Rdp)
                 | (Self::Socks, TargetKind::Tcp)
+                | (Self::WinRm, TargetKind::WinRm)
         )
     }
 }

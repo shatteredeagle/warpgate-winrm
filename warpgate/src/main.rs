@@ -103,6 +103,9 @@ pub(crate) struct UnattendedSetupArgs {
     #[clap(long)]
     pub(crate) rdp_port: Option<u16>,
 
+    /// Enable WinRM and set port
+    #[clap(long)]
+    pub(crate) winrm_port: Option<u16>,
     /// Enable SOCKS and set port
     #[clap(long)]
     pub(crate) socks_port: Option<u16>,

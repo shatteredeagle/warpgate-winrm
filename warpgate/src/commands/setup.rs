@@ -17,7 +17,7 @@ use warpgate_common::version::{DOCKER_IMAGE, repository_file_url, warpgate_versi
 use warpgate_common::{
     GlobalParams, HttpConfig, KubernetesConfig, ListenEndpoint, MySqlConfig, PostgresConfig,
     RdpConfig, RoleId, Secret, SocksConfig, SshConfig, SshHostKeyVerificationMode, VncConfig,
-    WarpgateConfig, WarpgateConfigStore,
+    WarpgateConfig, WarpgateConfigStore, WinRmConfig,
 };
 use warpgate_core::consts::{BUILTIN_ADMIN_ROLE_NAME, BUILTIN_ADMIN_USERNAME};
 use warpgate_core::db::{connect_to_db_and_migrate, sqlite_url};
@@ -97,6 +97,7 @@ struct Answers {
     kubernetes: Listener,
     vnc: Listener,
     rdp: Listener,
+    winrm: Listener,
     socks: Listener,
     host_key_verification: SshHostKeyVerificationMode,
     record_sessions: bool,
@@ -123,6 +124,7 @@ impl Answers {
             kubernetes: listener(args.kubernetes_port, KubernetesConfig::default().listen),
             vnc: listener(args.vnc_port, VncConfig::default().listen),
             rdp: listener(args.rdp_port, RdpConfig::default().listen),
+            winrm: listener(args.winrm_port, WinRmConfig::default().listen),
             socks: listener(args.socks_port, SocksConfig::default().listen),
             host_key_verification: args.host_key_verification,
             record_sessions: args.record_sessions,
@@ -185,6 +187,7 @@ impl Answers {
 
         let vnc = prompt_listener(&theme, "VNC", VncConfig::default().listen, false)?;
         let rdp = prompt_listener(&theme, "RDP", RdpConfig::default().listen, false)?;
+        let winrm = prompt_listener(&theme, "WinRM", WinRmConfig::default().listen, false)?;
 
         let record_sessions = dialoguer::Confirm::with_theme(&theme)
             .default(true)
@@ -207,6 +210,7 @@ impl Answers {
             kubernetes,
             vnc,
             rdp,
+            winrm,
             socks: Listener {
                 enable: false,
                 listen: SocksConfig::default().listen,
@@ -249,6 +253,11 @@ impl Answers {
             (&self.vnc, &mut store.vnc.enable, &mut store.vnc.listen),
             (&self.rdp, &mut store.rdp.enable, &mut store.rdp.listen),
             (
+                &self.winrm,
+                &mut store.winrm.enable,
+                &mut store.winrm.listen,
+            ),
+            (
                 &self.socks,
                 &mut store.socks.enable,
                 &mut store.socks.listen,
@@ -260,6 +269,18 @@ impl Answers {
 
         store.socks.allow_cleartext =
             self.socks.enable && !self.socks.listen.address().ip().is_loopback();
+
+        // `localhost` often resolves to ::1 first, where nothing would listen
+        // and clients wait for a connect timeout before trying IPv4. Only the
+        // exact IPv4 loopback gets the companion: other addresses are the
+        // operator's choice.
+        let winrm_listen = store.winrm.listen.address();
+        if store.winrm.enable && winrm_listen.ip() == std::net::Ipv4Addr::LOCALHOST {
+            store.winrm.listen_also = vec![ListenEndpoint::from(SocketAddr::new(
+                std::net::Ipv6Addr::LOCALHOST.into(),
+                winrm_listen.port(),
+            ))];
+        }
 
         let certificate = self
             .data_path
@@ -278,6 +299,7 @@ impl Answers {
             (&mut store.kubernetes.certificate, &mut store.kubernetes.key),
             (&mut store.vnc.certificate, &mut store.vnc.key),
             (&mut store.rdp.certificate, &mut store.rdp.key),
+            (&mut store.winrm.certificate, &mut store.winrm.key),
         ] {
             *store_certificate = certificate.clone();
             *store_key = key.clone();
@@ -656,5 +678,57 @@ mod tests {
             .unwrap();
 
         assert!(base.join(data_path).join("db/db.sqlite3").is_file());
+    }
+
+    fn setup_answers(listen_address: &str, winrm_port: Option<u16>) -> super::Answers {
+        let mut argv = vec![
+            "warpgate",
+            "--config",
+            "/tmp/warpgate-test.yaml",
+            "unattended-setup",
+            "--data-path",
+            "data",
+            "--http-port",
+            "8888",
+            "--listen-address",
+            listen_address,
+            "--admin-password",
+            "password",
+        ];
+        let port = winrm_port.map(|p| p.to_string());
+        if let Some(port) = &port {
+            argv.extend(["--winrm-port", port]);
+        }
+        let cli = Cli::try_parse_from(argv).unwrap();
+        let Commands::UnattendedSetup(args) = &cli.command else {
+            unreachable!()
+        };
+        super::Answers::from_args(args, std::path::Path::new("/tmp")).unwrap()
+    }
+
+    #[test]
+    fn setup_on_ipv4_loopback_adds_the_ipv6_loopback_to_winrm() {
+        let store = setup_answers("127.0.0.1", Some(15986)).config(std::path::Path::new("/tmp/db"));
+        assert_eq!(store.winrm.listen.address().to_string(), "127.0.0.1:15986");
+        let also: Vec<String> = store
+            .winrm
+            .listen_also
+            .iter()
+            .map(|e| e.address().to_string())
+            .collect();
+        assert_eq!(also, ["[::1]:15986"]);
+        assert!(store.winrm.http_listen_also.is_empty());
+    }
+
+    #[test]
+    fn setup_leaves_other_winrm_addresses_and_a_disabled_listener_alone() {
+        for (address, port) in [
+            ("0.0.0.0", Some(15986)),
+            ("192.0.2.7", Some(15986)),
+            ("127.0.0.1", None),
+        ] {
+            let store = setup_answers(address, port).config(std::path::Path::new("/tmp/db"));
+            assert!(store.winrm.listen_also.is_empty(), "{address} {port:?}");
+        }
     }
 }
