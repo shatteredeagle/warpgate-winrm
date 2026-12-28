@@ -25,6 +25,7 @@ from .api_client import sdk, admin_client as new_admin_client
 from .conftest import ProcessManager, WarpgateProcess, binary_path, cargo_root
 from .test_http_common import *  # noqa
 from .util import wait_port
+from .winrm_api_cases import create_winrm_api_resources, winrm_admin_api_cases
 
 
 @dataclass
@@ -1202,6 +1203,11 @@ ADMIN_API_TEST_CASES: list[AdminApiTestCase] = [
     ),
 ]
 
+_first_delete = next(
+    i for i, case in enumerate(ADMIN_API_TEST_CASES) if case.id == "delete_role"
+)
+ADMIN_API_TEST_CASES[_first_delete:_first_delete] = winrm_admin_api_cases(AdminApiTestCase)
+
 
 def _verify_all_openapi_ops_are_covered():
     schema = load(
@@ -1341,6 +1347,7 @@ def api_test_resources(
         ),
     )
     resources["public_key_id"] = public_key.id
+    create_winrm_api_resources(ac, resources)
     otp = ac.create_otp_credential(
         resources["user_id"], sdk.NewOtpCredential(name="otp-1", secret_key=[1, 2, 3])
     )

@@ -23,6 +23,8 @@ azure-storage-blob = "^12.23"
 azure-identity = "^1.19"
 websockets = ">=14,<18"
 cryptography = ">=46,<51"
+pywinrm = "^0.5.0"
+pypsrp = ">=0.9,<1.0"
 
 [tool.poetry.dev-dependencies]
 flake8 = "^7.4.1"
@@ -41,6 +43,7 @@ minversion = "6.0"
 # once.
 addopts = "--ignore=api_sdk --dist loadfile"
 filterwarnings = ["ignore::urllib3.exceptions.InsecureRequestWarning"]
+markers = ["slow: waits out a real time limit of the product (a minute or more)"]
 
 [build-system]
 requires = ["poetry-core>=1.0.0"]
