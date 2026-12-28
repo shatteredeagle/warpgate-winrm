@@ -1,10 +1,14 @@
 services:
   warpgate:
-    image: ghcr.io/warp-tech/warpgate
+    # A release tag (git tag without the leading v); there is no :latest
+    image: ghcr.io/shatteredeagle/warpgate-winrm:${WARPGATE_VERSION:-0.32.0-winrm.1}
+    # A graceful stop closes the WinRM shells on the targets first (up to 60 s)
+    stop_grace_period: 90s
     ports:
       - 2222:2222
       - 8888:8888
       - 33306:33306
+      - 5986:5986 # WinRM over HTTPS, enable it in the config first (winrm.enable)
     volumes:
       - ./data:/data
     stdin_open: true

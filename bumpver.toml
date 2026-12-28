@@ -81,9 +81,3 @@ push = false
 "warpgate-web/Cargo.toml" = [
     '^version = "{version}"'
 ]
-"helm/warpgate/Chart.yaml" = [
-    'appVersion: "{version}"'
-]
-"helm/warpgate/values.yaml" = [
-    'tag: "{version}"'
-]
