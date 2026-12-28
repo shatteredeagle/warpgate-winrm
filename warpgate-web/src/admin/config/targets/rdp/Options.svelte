@@ -66,7 +66,10 @@
         <code>tcp://</code>, <code>udp://</code> or a KDC proxy
         <code>https://</code>
         URL. Kerberos authentication requires that you use a DNS name for the
-        target address.
+        target address. If the KDC cannot be reached or refuses the request, the
+        connection fails: it does not fall back to NTLM. Without a KDC URL the
+        connection uses NTLM. (A WinRM target's KDC URL works the same way,
+        except that its NTLM fallback can be switched on.)
     </HelpText>
 
     {#if options.auth.kind === 'Password'}

@@ -543,8 +543,11 @@ pub struct TargetRdpOptions {
     pub domain: Option<String>,
 
     /// Kerberos KDC for network-level authentication: `tcp://dc:88`, `udp://dc:88`
-    /// or a KDC proxy `https://` URL. When set, CredSSP negotiates Kerberos (falling
-    /// back to NTLM), which accounts barred from NTLM (Protected Users) require.
+    /// or a KDC proxy `https://` URL. When set, CredSSP uses Kerberos, which accounts
+    /// barred from NTLM (Protected Users) require. If the KDC cannot be reached or
+    /// refuses the request the connection fails: there is no fallback to NTLM. When
+    /// empty, CredSSP uses NTLM. (A WinRM target's KDC URL works the same way, except
+    /// that its NTLM fallback can be switched on.)
     /// The target host must then be a name matching its `TERMSRV/` SPN, not an IP.
     /// A post-quantum only crypto level refuses every KDC except an `https://` proxy.
     #[serde(default)]
