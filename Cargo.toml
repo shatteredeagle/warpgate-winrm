@@ -43,6 +43,7 @@ members = [
 # credential-less CredSSP mode interactive-logon targets need; ironrdp-pdu accepts xrdp's
 # license key. vnc-rs adds an end-of-update event
 exclude = [
+    "vendor/picky-krb",
     "vendor/ironrdp-connector",
     "vendor/ironrdp-pdu",
     "vendor/ironrdp-server",
@@ -55,6 +56,7 @@ resolver = "2"
 ironrdp-connector = { path = "vendor/ironrdp-connector" }
 ironrdp-pdu = { path = "vendor/ironrdp-pdu" }
 ironrdp-server = { path = "vendor/ironrdp-server" }
+picky-krb = { path = "vendor/picky-krb" }
 vnc-rs = { path = "vendor/vnc-rs" }
 
 [workspace.dependencies]
