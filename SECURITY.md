@@ -2,7 +2,9 @@
 
 ## Reporting a Vulnerability
 
-Please report vunerabilities using GitHub's Private Vulnerability Reporting tool.
+This is an unofficial fork of Warpgate with native WinRM support. Report vulnerabilities in it privately to the fork's maintainers: use GitHub private vulnerability reporting on the fork's repository (Security tab > Report a vulnerability). Do not open a public issue.
+
+Upstream Warpgate has its own policy, using GitHub's Private Vulnerability Reporting tool. Report there only what also affects upstream (code outside the WinRM crates and the fork's packaging); the upstream project does not ship or maintain the fork's WinRM code.
 
 You can expect a response within a few days.
 
@@ -17,6 +19,8 @@ Warpgate considers the following trusted inputs:
 
 In particular, this does not include the traffic from known Warpgate targets.
 
+For the WinRM support of this fork the following is also trusted: the Kerberos keytab and its service account (tier 0: whoever holds the keytab can forge a ticket for any user) and the stored accounts of WinRM targets. Out of scope as trusted input are WinRM clients and the PowerShell traffic they send; the audit, recording and refusal behaviour for that traffic is in scope, see [docs/winrm/](docs/winrm/README.md).
+
 Targets themselves are considered semi-trusted. If a vulnerability relies on attacker control of a target, it should note that and indicate Complexity: High. 
 
 ## Additional notes
@@ -27,7 +31,7 @@ Additional scope clarifications:
 * Hardening suggestions are welcome; their absence isn't itself a vulnerability unless independently reachable.
 * Malicious transitive dependencies are only in-scope with a confirmed exploit path, not just a bad advisory.
 * A trusted IdP's own authenticated users acting maliciously is between them and the IdP, not Warpgate.
-* Only code that shipped in a tagged release needs a formal advisory.
+* Only code that shipped in a tagged release needs a formal advisory (for this fork: a tag `vX.Y.Z-winrm.N`).
 * Judge severity against the most direct alternative attack the same actor already has.
 * Secrets and protocol data appearing in the log on DEBUG/TRACE level are expected.
 * User-supplied protocol requests (e.g. database queries) appearing on the INFO level are expected.

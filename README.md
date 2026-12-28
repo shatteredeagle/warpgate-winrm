@@ -1,3 +1,12 @@
+> **Unofficial fork with native WinRM support.** This is a community-maintained fork of
+> [Warpgate](https://github.com/warp-tech/warpgate) (Apache-2.0) that adds a WinRM / PowerShell
+> remoting bastion with Kerberos login, auditing and recording. It is not affiliated with or
+> supported by the Warpgate project: report problems with this fork to its maintainers, not upstream.
+> Versions look like `v0.32.0-winrm.1` (upstream release, then the fork's revision). See
+> [NOTICE](NOTICE) for what differs, [docs/winrm/](docs/winrm/README.md) for WinRM, and
+> [docs/fork/](docs/fork/REBASE.md) for how the fork follows upstream. Badges, downloads and
+> documentation links below point to the upstream project.
+
 <p align="center">
 <img src="https://github.com/user-attachments/assets/89be835b-ff96-46df-94c7-ae2d176615e3" />
 </p>
@@ -95,7 +104,7 @@ Setup-generated config files include a `yaml-language-server` schema reference f
 
 ## Reporting security issues
 
-Please use GitHub's [vulnerability reporting system](https://github.com/warp-tech/warpgate/security/policy).
+This is a fork: do not report vulnerabilities in it to the upstream project, which does not ship or maintain the WinRM code. Report them privately through the fork's security contact: use GitHub private vulnerability reporting on this repository (Security tab > Report a vulnerability). Vulnerabilities that also exist in upstream Warpgate (outside the WinRM crates) should be reported upstream through GitHub's [vulnerability reporting system](https://github.com/warp-tech/warpgate/security/policy) as well.
 
 ## Project Status
 
