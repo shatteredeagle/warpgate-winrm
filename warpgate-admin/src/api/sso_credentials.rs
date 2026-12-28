@@ -250,6 +250,7 @@ impl ListApi {
             "sso",
             Some(object.label()),
             &user,
+            None,
         );
 
         Ok(CreateSsoCredentialResponse::Created(Json(
@@ -332,6 +333,7 @@ impl DetailApi {
             "sso",
             Some(model.label()),
             &user,
+            None,
         );
 
         Ok(UpdateSsoCredentialResponse::Updated(Json(
@@ -377,6 +379,7 @@ impl DetailApi {
             "sso",
             Some(&credential_name),
             &user,
+            None,
         );
 
         Ok(DeleteCredentialResponse::Deleted)

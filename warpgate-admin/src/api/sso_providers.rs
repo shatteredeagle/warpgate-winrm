@@ -606,6 +606,7 @@ impl Api {
                     "sso",
                     Some(credential.label()),
                     &user,
+                    None,
                 );
             }
         }

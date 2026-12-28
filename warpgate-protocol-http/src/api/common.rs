@@ -29,6 +29,7 @@ pub fn emit_unknown_authentication_failed_event(
         username: username.to_owned(),
         credentials: credentials.to_owned(),
         reason: reason.to_owned(),
+        user_id: None,
     }
     .emit();
 }
@@ -44,6 +45,8 @@ pub fn audit_own_credential(
         change,
         credential_type: credential_type.to_owned(),
         credential_name: credential_name.map(str::to_owned),
+        bound_sid: None,
+        previous_bound_sid: None,
         via: CredentialChangedVia::SelfService,
         user_id,
         username: username.to_owned(),

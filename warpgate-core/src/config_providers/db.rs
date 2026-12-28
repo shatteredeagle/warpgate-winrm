@@ -762,6 +762,8 @@ impl ConfigProvider for DatabaseConfigProvider {
                         user_id: user.id,
                         username: user.username.clone(),
                         actor_user_id: user.id,
+                        bound_sid: None,
+                        previous_bound_sid: None,
                     }
                     .emit();
                 }

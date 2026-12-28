@@ -72,6 +72,12 @@ pub enum AuditEvent {
         change: CredentialChange,
         credential_type: String,
         credential_name: Option<String>,
+        /// Kerberos credentials: the SID the principal is bound to after the
+        /// change (before it, for a deletion)
+        bound_sid: Option<String>,
+        /// Kerberos credentials: the SID the principal was bound to before an
+        /// update
+        previous_bound_sid: Option<String>,
         via: CredentialChangedVia,
         user_id: UserId,
         username: String,
@@ -342,13 +348,16 @@ pub enum AuditEvent {
         resolved_by_user_id: UserId,
         approved: bool,
     },
-    /// A login that failed before its user was known
+    /// A login that failed before its user was known, or whose user was
+    /// resolved but then refused (`user_id` set: the row is listed on that
+    /// user's audit page)
     UserAuthenticationFailed {
         session_id: UserSessionId,
         client_ip: Option<IpAddr>,
         username: String,
         credentials: String,
         reason: String,
+        user_id: Option<UserId>,
     },
     /// An admin made a provider's resource editable by hand again
     ProviderResourceReleased {
@@ -374,6 +383,8 @@ impl AuditEvent {
                 change,
                 credential_type,
                 credential_name,
+                bound_sid,
+                previous_bound_sid,
                 via,
                 user_id,
                 username,
@@ -389,6 +400,8 @@ impl AuditEvent {
                     _type = event,
                     credential_type = %credential_type,
                     credential_name = credential_name.as_deref(),
+                    bound_sid = bound_sid.as_deref(),
+                    previous_bound_sid = previous_bound_sid.as_deref(),
                     via = %via,
                     user_id = %user_id,
                     username = %username,
@@ -1060,19 +1073,35 @@ impl AuditEvent {
                 username,
                 credentials,
                 reason,
+                user_id,
             } => {
                 let client_ip =
                     client_ip.map_or_else(|| "<unknown>".to_string(), |ip| ip.to_string());
-                info!(
-                    target: "audit",
-                    _type = "UserAuthenticationFailed1",
-                    session = %session_id,
-                    client_ip = %client_ip,
-                    username = %username,
-                    credentials = %credentials,
-                    reason = %reason,
-                    "Authentication failed",
-                );
+                if let Some(user_id) = user_id {
+                    info!(
+                        target: "audit",
+                        _type = "UserAuthenticationFailed1",
+                        session = %session_id,
+                        client_ip = %client_ip,
+                        user_id = %user_id,
+                        username = %username,
+                        credentials = %credentials,
+                        reason = %reason,
+                        related_users = %format_related_ids(&[*user_id]),
+                        "Authentication failed",
+                    );
+                } else {
+                    info!(
+                        target: "audit",
+                        _type = "UserAuthenticationFailed1",
+                        session = %session_id,
+                        client_ip = %client_ip,
+                        username = %username,
+                        credentials = %credentials,
+                        reason = %reason,
+                        "Authentication failed",
+                    );
+                }
             }
             Self::ProviderResourceReleased {
                 provider,

@@ -106,7 +106,7 @@ impl ListApi {
         };
         user.clone().require_otp_in_policy(db).await?;
 
-        audit_credential(&admin, CredentialChange::Created, "otp", None, &user);
+        audit_credential(&admin, CredentialChange::Created, "otp", None, &user, None);
 
         Ok(CreateOtpCredentialResponse::Created(Json(object.into())))
     }
@@ -154,7 +154,7 @@ impl DetailApi {
             return Ok(DeleteCredentialResponse::NotFound);
         };
 
-        audit_credential(&admin, CredentialChange::Deleted, "otp", None, &user);
+        audit_credential(&admin, CredentialChange::Deleted, "otp", None, &user, None);
 
         Ok(DeleteCredentialResponse::Deleted)
     }

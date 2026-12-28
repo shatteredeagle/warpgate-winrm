@@ -12,7 +12,7 @@ use warpgate_common::{
 };
 use warpgate_db_entities::{
     KnownHost, Role, SshClientKey, Target, TargetGroup, TargetRoleAssignment, TargetSession,
-    Ticket, TicketRequest, begin_write,
+    Ticket, TicketRequest, WinRmShell, begin_write,
 };
 use warpgate_resources::{
     Comparable, ComparableValues, OptionReferences, ResourceKind, Row, TargetSpec,
@@ -46,6 +46,11 @@ fn set_data(
 ) -> Result<(), ResourceError> {
     if let Some(tls) = data.options.tls() {
         tls.check_ca().map_err(ResourceError::InvalidTlsCa)?;
+    }
+    if let TargetOptions::WinRm(winrm) = &data.options
+        && let Some((field, reason)) = winrm.invalid_setting()
+    {
+        return Err(ResourceError::InvalidOption { field, reason });
     }
     model.name = Set(data.name.clone());
     model.description = Set(data.description.clone().unwrap_or_default());
@@ -214,6 +219,11 @@ pub async fn delete<C: ConnectionTrait + TransactionTrait>(
         .exec(&txn)
         .await?;
 
+    WinRmShell::Entity::delete_many()
+        .filter(WinRmShell::Column::TargetId.eq(target.id))
+        .exec(&txn)
+        .await?;
+
     let admitted = TargetSession::open_user_sessions_admitted_by_tickets(
         &txn,
         Ticket::Column::TargetId.eq(target.id),
@@ -224,14 +234,21 @@ pub async fn delete<C: ConnectionTrait + TransactionTrait>(
         .exec(&txn)
         .await?;
 
-    let options = serde_json::from_value::<TargetOptions>(target.options.clone())
-        .map_err(WarpgateError::from)?;
-    if let TargetOptions::Ssh(ssh_options) = &options {
-        KnownHost::Entity::delete_many()
-            .filter(KnownHost::Column::Host.eq(&ssh_options.host))
-            .filter(KnownHost::Column::Port.eq(i32::from(ssh_options.port)))
-            .exec(&txn)
-            .await?;
+    // Only an SSH target has anything more to clean up. A row whose options no
+    // longer decode (the list leaves it out) must still be deletable: it is the
+    // only way to free its name.
+    match serde_json::from_value::<TargetOptions>(target.options.clone()) {
+        Ok(TargetOptions::Ssh(ssh_options)) => {
+            KnownHost::Entity::delete_many()
+                .filter(KnownHost::Column::Host.eq(&ssh_options.host))
+                .filter(KnownHost::Column::Port.eq(i32::from(ssh_options.port)))
+                .exec(&txn)
+                .await?;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(id = %target.id, name = %target.name, %error, "Deleting a target whose options cannot be read");
+        }
     }
 
     target.clone().delete(&txn).await?;
