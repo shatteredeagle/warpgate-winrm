@@ -4,6 +4,12 @@ mod config;
 mod listener_supervisor;
 mod log_escape;
 mod logging;
+#[cfg(feature = "zero-on-free")]
+mod zero_on_free;
+
+#[cfg(feature = "zero-on-free")]
+#[global_allocator]
+static ALLOCATOR: zero_on_free::ZeroOnFree = zero_on_free::ZeroOnFree;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
