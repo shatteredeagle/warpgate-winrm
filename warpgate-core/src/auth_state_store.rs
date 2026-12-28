@@ -162,6 +162,13 @@ pub struct ApprovalRequestSink {
     pub cluster: Arc<Cluster>,
 }
 
+/// Per-connection choices when an [`AuthState`] is created.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AuthStateOptions {
+    /// The connection joins a session another connection already opened: the
+    /// state never advertises a web-approval request of its own.
+    pub joining: bool,
+}
 type Entries = HashMap<UserSessionId, (Arc<Mutex<AuthState>>, Instant)>;
 
 pub struct AuthStateStore {
@@ -177,8 +184,9 @@ impl AuthStateStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn without_request_recording() -> Self {
+    /// A store that never records approval requests, for tests that only need a [`State`]
+    #[doc(hidden)]
+    pub fn without_request_recording() -> Self {
         Self {
             store: std::sync::Mutex::default(),
             request_sink: None,
@@ -262,6 +270,7 @@ impl AuthStateStore {
     /// the previous one. Anything already waiting on the old state holds its
     /// `Arc` and still observes its outcome; it just stops being reachable by
     /// session id.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
         &self,
@@ -273,6 +282,34 @@ impl AuthStateStore {
         remote_ip: Option<IpAddr>,
         pre_auth: Option<PreAuth>,
     ) -> Arc<Mutex<AuthState>> {
+        self.create_with(
+            session_id,
+            user,
+            protocol,
+            target_name,
+            policy,
+            remote_ip,
+            pre_auth,
+            AuthStateOptions::default(),
+        )
+    }
+
+    /// [`Self::create`] with the per-connection [`AuthStateOptions`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the login"
+    )]
+    pub(crate) fn create_with(
+        &self,
+        session_id: &UserSessionId,
+        user: &User,
+        protocol: Protocol,
+        target_name: &str,
+        policy: Box<dyn CredentialPolicy + Sync + Send>,
+        remote_ip: Option<IpAddr>,
+        pre_auth: Option<PreAuth>,
+        options: AuthStateOptions,
+    ) -> Arc<Mutex<AuthState>> {
         // The auth state is identified by its session id, so a cross-node web
         // approval can resolve the owning node straight from the `user_sessions`
         // table (which records `node_id`).
@@ -282,7 +319,7 @@ impl AuthStateStore {
         // terminal transition
         let (state_change_tx, mut state_change_rx) = broadcast::channel(8);
 
-        let state = AuthState::new(
+        let mut state = AuthState::new(
             id,
             remote_ip,
             user.into(),
@@ -292,6 +329,9 @@ impl AuthStateStore {
             state_change_tx,
             pre_auth,
         );
+        if options.joining {
+            state.mark_joining();
+        }
         let state_arc = Arc::new(Mutex::new(state));
         self.entries()
             .insert(id, (state_arc.clone(), Instant::now()));
@@ -310,6 +350,12 @@ impl AuthStateStore {
                 let Some(watched) = watched.upgrade() else {
                     break;
                 };
+
+                // A connection that joins an open session waits on the opener's
+                // approval; a request of its own would only confuse the user
+                if watched.lock().await.is_joining() {
+                    continue;
+                }
 
                 let Some(sink) = &request_sink else {
                     continue;
