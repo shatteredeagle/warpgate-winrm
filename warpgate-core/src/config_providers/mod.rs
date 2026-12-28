@@ -37,8 +37,10 @@ pub enum ConfigProviderEnum {
 pub trait ConfigProvider {
     async fn list_users(&self) -> Result<Vec<User>, WarpgateError>;
 
-    /// Usernames match case-insensitively
+    /// Looks a user up by name, ignoring case like the login lookup does.
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, WarpgateError>;
+
+    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, WarpgateError>;
 
     async fn list_targets(&self) -> Result<Vec<Target>, WarpgateError>;
 
