@@ -2,6 +2,7 @@
 {{- if and (regexMatch "^v?[0-9]+(\\.[0-9]+)+" $tag) (semverCompare "< 0.30.0-0" $tag) }}
 {{- fail (printf "image.tag %q is too old: the setup init container needs Warpgate 0.30 or newer" $tag) }}
 {{- end }}
+{{- include "warpgate.winrmValidate" . }}
 {{- if and (gt (int .Values.replicaCount) 1) (not (include "warpgate.databaseUrl" .)) }}
 {{- fail "replicaCount > 1 needs a shared database: set postgresql.enabled=true or setup.databaseUrl" }}
 {{- end }}
@@ -47,13 +48,14 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "warpgate.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.podSecurityContext }}
+      {{- with include "warpgate.podSecurityContext" . }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- $seed := include "warpgate.seedSources" . }}
       {{- if or $seed .Values.setup.enabled }}
@@ -166,6 +168,16 @@ spec:
               containerPort: {{ .Values.setup.vnc }}
               protocol: TCP
             {{- end }}
+            {{- if .Values.setup.winrm }}
+            - name: winrm
+              containerPort: {{ .Values.setup.winrm }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.winrm.httpPort }}
+            - name: winrm-http
+              containerPort: {{ .Values.winrm.httpPort }}
+              protocol: TCP
+            {{- end }}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -176,9 +188,23 @@ spec:
             {{- end }}
             - name: data
               mountPath: /data
+            {{- if .Values.winrm.kerberos.keytabSecret }}
+            - name: winrm-keytab
+              mountPath: {{ .Values.winrm.kerberos.mountPath }}
+              readOnly: true
+            {{- end }}
       volumes:
         {{- with .Values.volumes }}
           {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.winrm.kerberos.keytabSecret }}
+        - name: winrm-keytab
+          secret:
+            secretName: {{ . }}
+            defaultMode: {{ $.Values.winrm.kerberos.defaultMode }}
+            items:
+              - key: {{ $.Values.winrm.kerberos.keytabKey }}
+                path: {{ $.Values.winrm.kerberos.keytabKey }}
         {{- end }}
         {{- with include "warpgate.seedSources" . }}
         - name: seed

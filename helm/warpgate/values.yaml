@@ -2,7 +2,18 @@
 # For more than one replica, use the bundled PostgreSQL below or an external
 # PostgreSQL/MySQL database, plus shared recording storage. Do not increase
 # above 1 when using SQLite or local disk-only recording storage.
+# With WinRM enabled, several replicas also need a balancer that preserves the
+# client address (see `service` and `winrm.proxyProtocol` below). A pod that
+# stops ends the WinRM sessions it owns, so a rolling update ends every session
+# once.
 replicaCount: 1
+
+# Seconds Kubernetes waits after SIGTERM before it kills the pod. A stopping
+# node first closes the WinRM shells it owns on the targets, which can take up
+# to 60 s (10 s per shell, four sessions at a time), and then deregisters from
+# the cluster and flushes recordings. 90 s covers that; the Kubernetes default
+# of 30 s would cut the cleanup short on a slow or unreachable target.
+terminationGracePeriodSeconds: 90
 
 image:
   repository: ghcr.io/warp-tech/warpgate
@@ -185,6 +196,8 @@ setup:
   # rdp: 3389
   vnc: 0
   # vnc: 5900
+  winrm: 0
+  # winrm: 5986
 
   # Resources for init container (runs setup)
   resources: {}
@@ -194,6 +207,64 @@ setup:
     # requests:
     #   cpu: 100m
     #   memory: 128Mi
+
+# WinRM. `setup.winrm` / `service.ports.winrm` above enable the HTTPS listener
+# (conventionally 5986); the options below add the plain-HTTP listener and
+# Kerberos/Negotiate for WinRM clients.
+#
+# `unattended-setup` cannot write these options, so when either is set the
+# chart renders /data/warpgate.yaml itself (and a certificate, unless
+# `tls_cert_secret` is set), in every layout:
+#   - shared database without a PVC: as for any rendered config
+#   - single replica on SQLite (with or without a PVC): `database_url` is
+#     `sqlite:/data/db`, the location `unattended-setup` uses. The rendered
+#     file replaces /data/warpgate.yaml on every pod start, so change settings
+#     through these values, not by editing the file on the volume. On an
+#     emptyDir the database is still lost with the pod.
+# With `overrides_config` the chart only mounts the keytab; put
+# `winrm.http_listen` and `winrm.kerberos.keytab_path` (the keytab's path
+# inside the container is `mountPath/keytabKey`) in your own config.
+winrm:
+  # Plain-HTTP listener, conventionally 5985. 0 = off. It accepts only
+  # Negotiate/Kerberos with message-level encryption (Basic is refused), so it
+  # needs `kerberos.keytabSecret`. Also needs `setup.winrm`.
+  httpPort: 0
+  # httpPort: 5985
+
+  # Expect PROXY protocol headers on both WinRM listeners (`winrm.proxy_protocol`).
+  # Set it when a load balancer in front of several replicas sends PROXY
+  # protocol, so that the client address reaches the pod (see the notes of the
+  # chart and docs/winrm "Several Warpgate nodes"). The balancer must then send
+  # the header on every WinRM connection, and nothing else may reach the ports.
+  proxyProtocol: false
+
+  kerberos:
+    # Secret holding the MIT keytab with the AES keys of the service
+    # principals (HTTP/<host>@REALM). Empty = no Kerberos.
+    #   kubectl create secret generic warpgate-winrm-keytab --from-file=krb5.keytab=./warpgate.keytab
+    keytabSecret: ""
+    # Key of the keytab in the Secret; also the file name in the mount
+    keytabKey: krb5.keytab
+    # Directory the Secret is mounted at (read-only, main container only). The
+    # keytab is `mountPath/keytabKey` in the container, rendered as
+    # `winrm.kerberos.keytab_path`.
+    mountPath: /etc/warpgate/winrm
+    # File mode of the keytab. 0400 = owner only; Warpgate refuses to load a
+    # keytab that "other" can read (so not 0444 or 0644). Secret files belong to root, so the pod
+    # needs an fsGroup to read them as the image's non-root user: the chart
+    # sets podSecurityContext.fsGroup to `fsGroup` below unless you set one
+    # yourself. The kubelet adds group read for an fsGroup, so the file is
+    # still closed to every other user.
+    defaultMode: 0400
+    fsGroup: 1000
+    # Service principals to accept (empty = every AES key in the keytab)
+    spns: []
+    #  - HTTP/warpgate.example.com@EXAMPLE.COM
+    # Extra client-side realm names treated as the keytab's realm
+    realmAliases: {}
+    #  LAB: LAB.EXAMPLE.COM
+    # Mapping principals to users automatically is a setting of the admin UI
+    # (Config > WinRM in the admin UI), not a chart value.
 
 # Kubernetes Service definition
 service:
@@ -210,6 +281,25 @@ service:
     # rdp: 3389
     vnc: 0
     # vnc: 5900
+    winrm: 0
+    # winrm: 5986
+    # Plain-HTTP WinRM listener, must match winrm.httpPort. 0 = off.
+    winrmHttp: 0
+    # winrmHttp: 5985
+  # WinRM on more than one replica needs the client address to reach the pod:
+  # a session is found by user, target, client address and credential, and a
+  # balancer that rewrites the address gives one client several sessions. Use
+  # `externalTrafficPolicy: Local` on a LoadBalancer or NodePort, or
+  # `winrm.proxyProtocol` with a balancer that sends PROXY protocol. Pass TCP
+  # through: no TLS termination and no HTTP proxy in front of the WinRM
+  # ports. `sessionAffinity: ClientIP` additionally keeps a client's
+  # connections on one pod, which avoids duplicate audit rows and partial
+  # recordings, but it is per kube-proxy node and expires, so it is not a
+  # guarantee. Set the balancer's idle timeout to 190 s or more.
+  sessionAffinity: ""
+  # sessionAffinity: ClientIP
+  externalTrafficPolicy: ""
+  # externalTrafficPolicy: Local
 
 # Ingress configuration
 ingress:
