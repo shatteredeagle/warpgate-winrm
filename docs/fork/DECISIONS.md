@@ -68,7 +68,7 @@ Pattern-based redaction of recordings is unreliable and does not exist. The cont
 
 ## Audit before forwarding, record after
 
-A command is audited before the request is forwarded: its audit event is handed to the audit queue first, and an audited command the target then rejects still shows. The queue is bounded, its writer retries a failed insert, and a stop waits for it to drain; it is not a synchronous database write, so a row can still be lost after the retries or on a kill. The exchange is recorded after the response comes back. If Warpgate or the recorder fails between the two, that one exchange is missing from the recording and the session ends at that point.
+A command is audited before the request is forwarded, and its start row is committed to the database first: the row is inserted directly (not through the audit queue) with a 3 s limit, and a request whose start row cannot be committed is refused with a 503 and not forwarded, with the audit's effect on the shell state undone. Every other audit row goes through the bounded, retrying queue, so it can still be lost after the retries or on a kill. The exchange is recorded after the response comes back. If Warpgate or the recorder fails between the two, that one exchange is missing from the recording and the session ends at that point.
 
 ## Recording fails closed with backpressure
 

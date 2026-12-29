@@ -1,10 +1,11 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 
-use sea_orm::{ActiveModelTrait, DatabaseConnection, DbErr};
+use sea_orm::{ActiveModelTrait, ActiveValue, DatabaseConnection, DbErr, EntityTrait};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{error, warn};
@@ -61,11 +62,12 @@ struct State {
 /// emitted an event. The queue has a soft bound: a request that must be audited
 /// before it is forwarded asks [`wait_for_audit_room`] first and is refused when
 /// there is none, so that a stalled database turns into refused requests and not into an
-/// unbounded backlog. The bound does not make a row durable: a request let in is forwarded
-/// once its row is queued, so up to [`QUEUE_BOUND`] rows can exist only in memory (and are lost
-/// when the process is killed); a row that cannot be stored is counted by [`audit_rows_lost`].
-/// The writer retries a failed insert before it gives an entry up, and a row given up
-/// is counted by [`audit_rows_lost`].
+/// unbounded backlog. The bound does not make a row durable: a row that goes through the queue
+/// exists only in memory until the writer has stored it, so up to [`QUEUE_BOUND`] rows can be
+/// lost when the process is killed; a row that cannot be stored is counted by
+/// [`audit_rows_lost`]. The one row that must exist before a command is forwarded, the start
+/// of the command, does not go through the queue: see [`CapturedRows::store_before_forwarding`].
+/// The writer retries a failed insert before it gives an entry up.
 struct Queue {
     state: StdMutex<State>,
     /// Wakes the writer
@@ -75,8 +77,12 @@ struct Queue {
     /// Wakes [`wait_for_audit_room`]
     room: Notify,
     writer_installed: AtomicBool,
+    /// The database the writer stores into, for the rows that are stored directly
+    database: StdMutex<Option<DatabaseConnection>>,
     lost: AtomicU64,
     refused: AtomicU64,
+    /// Command starts that were not stored in time (the command was refused)
+    start_refused: AtomicU64,
 }
 
 static QUEUE: LazyLock<Queue> = LazyLock::new(|| Queue {
@@ -88,9 +94,18 @@ static QUEUE: LazyLock<Queue> = LazyLock::new(|| Queue {
     idle: Notify::new(),
     room: Notify::new(),
     writer_installed: AtomicBool::new(false),
+    database: StdMutex::new(None),
     lost: AtomicU64::new(0),
     refused: AtomicU64::new(0),
+    start_refused: AtomicU64::new(0),
 });
+
+thread_local! {
+    /// Rows the tracing layer hands over on this thread are collected here instead of being
+    /// queued, while [`capture_audit_rows`] runs. The work it wraps is synchronous, so no
+    /// other task's row can land in it.
+    static CAPTURE: RefCell<Option<Vec<LogEntry::ActiveModel>>> = const { RefCell::new(None) };
+}
 
 impl Queue {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -155,7 +170,16 @@ impl Queue {
 
 /// Queues an entry from the tracing layer in `database.rs`; never waits.
 pub(super) fn push_entry(entry: LogEntry::ActiveModel) {
-    QUEUE.push(entry);
+    let entry = CAPTURE.with(|capture| match capture.borrow_mut().as_mut() {
+        Some(rows) => {
+            rows.push(entry);
+            None
+        }
+        None => Some(entry),
+    });
+    if let Some(entry) = entry {
+        QUEUE.push(entry);
+    }
 }
 
 /// Audit rows the writer gave up after its retries, or that were dropped because the queue
@@ -174,7 +198,8 @@ pub fn audit_requests_refused() -> u64 {
 /// is no it is refused (and counted, see [`audit_requests_refused`]) instead of being admitted
 /// over the bound, so that a database that stalled turns into refused requests and not into an
 /// unbounded backlog of rows that exist only in memory. It bounds the backlog; it does not wait
-/// for any row to be stored. Never blocks a thread.
+/// for any row to be stored (the start of a command is stored by
+/// [`CapturedRows::store_before_forwarding`]). Never blocks a thread.
 pub async fn wait_for_audit_room(max: Duration) -> bool {
     let deadline = Instant::now() + max;
     loop {
@@ -192,6 +217,131 @@ pub async fn wait_for_audit_room(max: Duration) -> bool {
             return has_room;
         }
     }
+}
+
+/// Command starts that were refused because their row could not be stored in time (see
+/// [`CapturedRows::store_before_forwarding`]).
+pub fn audit_start_rows_refused() -> u64 {
+    QUEUE.start_refused.load(Ordering::Relaxed)
+}
+
+/// The audit rows that the events emitted by one piece of synchronous work turned into, held
+/// back from the queue. See [`capture_audit_rows`].
+#[must_use = "captured rows are not stored until they are released or stored"]
+pub struct CapturedRows {
+    rows: Vec<LogEntry::ActiveModel>,
+}
+
+/// The rows could not be stored before the command was forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotStored {
+    /// The insert did not answer in time or the connection broke while it was on its way, so
+    /// the rows may exist all the same
+    pub uncertain: bool,
+}
+
+/// Runs `work`, which must not wait, and holds back the audit rows its events produce on this
+/// thread instead of queueing them. The caller then decides: [`CapturedRows::release`] queues
+/// them in order (what would have happened), [`CapturedRows::store_before_forwarding`] stores
+/// them before a command is forwarded. Without the database layer installed there are no rows.
+pub fn capture_audit_rows<T>(work: impl FnOnce() -> T) -> (T, CapturedRows) {
+    /// Puts back what was captured before (a nested capture) even when `work` panics
+    struct Restore(Option<Vec<LogEntry::ActiveModel>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE.with(|capture| *capture.borrow_mut() = self.0.take());
+        }
+    }
+    let outer = CAPTURE.with(|capture| capture.borrow_mut().replace(Vec::new()));
+    let restore = Restore(outer);
+    let result = work();
+    let rows = CAPTURE
+        .with(|capture| capture.borrow_mut().take())
+        .unwrap_or_default();
+    drop(restore);
+    (result, CapturedRows { rows })
+}
+
+impl CapturedRows {
+    /// Whether one of the rows is the start of a command.
+    pub fn holds_command_start(&self) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(&row.values, ActiveValue::Set(values)
+                if values.get("_type").and_then(|ty| ty.as_str())
+                    == Some(super::winrm_events::COMMAND_STARTED_TYPE))
+        })
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Hands the rows to the queue, in the order they were emitted.
+    pub fn release(self) {
+        for row in self.rows {
+            QUEUE.push(row);
+        }
+    }
+
+    /// Stores the rows in the database, in one statement, and waits up to `max` for the commit,
+    /// bypassing the queue. Called for a request that may reach the target: it is forwarded only
+    /// when this returns `Ok`, so a command never runs without its start row being committed.
+    ///
+    /// On failure nothing is queued (the rows belong to a request that is refused). When the
+    /// insert did not answer in time or the connection broke, the rows may exist all the same
+    /// (`uncertain`): they were never retried, so they are not stored twice. Rows emitted by
+    /// earlier requests may still be in the queue behind this one; each row carries the time it
+    /// was emitted, which is what the log is ordered by.
+    ///
+    /// When no writer is installed (a command that exits, a test) there is no database to
+    /// store into and the rows are queued as usual.
+    pub async fn store_before_forwarding(self, max: Duration) -> Result<(), NotStored> {
+        let database = QUEUE
+            .database
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(database) = database else {
+            self.release();
+            return Ok(());
+        };
+        let outcome = timeout(max, insert_group(&database, self.rows)).await;
+        let uncertain = match outcome {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => {
+                error!(%error, "A command start could not be stored, the command is refused");
+                unreachable(&error)
+            }
+            Err(_) => {
+                error!("A command start was not stored in time, the command is refused");
+                true
+            }
+        };
+        let refused = QUEUE.start_refused.fetch_add(1, Ordering::Relaxed) + 1;
+        warn!(
+            refused,
+            uncertain, "Command starts refused for the audit log"
+        );
+        Err(NotStored { uncertain })
+    }
+}
+
+/// One statement, so that the rows of a request are stored together or not at all.
+async fn insert_group(
+    database: &DatabaseConnection,
+    rows: Vec<LogEntry::ActiveModel>,
+) -> Result<(), DbErr> {
+    #[cfg(feature = "test-hooks")]
+    if test_hooks::STALL.load(Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    LogEntry::Entity::insert_many(rows)
+        .exec_without_returning(database)
+        .await
+        .map(drop)
 }
 
 /// Whether `error` says the database cannot be reached, as opposed to refusing this entry.
@@ -308,6 +458,7 @@ async fn run_writer(database: DatabaseConnection, policy: Policy) {
 }
 
 pub fn install_database_logger(database: DatabaseConnection) {
+    *QUEUE.database.lock().unwrap_or_else(|e| e.into_inner()) = Some(database.clone());
     QUEUE.writer_installed.store(true, Ordering::SeqCst);
     tokio::spawn(run_writer(database, POLICY));
 }
@@ -353,6 +504,46 @@ pub mod test_hooks {
 
     /// The queue is process-wide, so users of the hook take turns
     static TURN: StdMutex<()> = StdMutex::new(());
+
+    /// Direct inserts never answer while set
+    pub(super) static STALL: AtomicBool = AtomicBool::new(false);
+
+    /// Rows stored before a command is forwarded go into this database, until dropped.
+    pub struct DirectDatabase {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    pub fn use_database_for_command_starts(database: DatabaseConnection) -> DirectDatabase {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        *QUEUE.database.lock().unwrap_or_else(|e| e.into_inner()) = Some(database);
+        STALL.store(false, Ordering::SeqCst);
+        DirectDatabase { _turn: turn }
+    }
+
+    /// Emits `event` so that it turns into an audit row on this thread (through the layer the
+    /// server installs). The layer is installed only for the call: a span that a database driver
+    /// opens later, on another thread, must not belong to this scoped subscriber.
+    pub fn emit_as_audit_row(event: &crate::logging::WinRmAuditEvent) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber =
+            tracing_subscriber::registry().with(crate::logging::make_database_logger_layer());
+        tracing::subscriber::with_default(subscriber, || event.emit());
+    }
+
+    impl DirectDatabase {
+        /// The insert of a command start never answers (a stalled database)
+        pub fn stall_inserts(&self, stall: bool) {
+            let _ = self;
+            STALL.store(stall, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for DirectDatabase {
+        fn drop(&mut self) {
+            *QUEUE.database.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            STALL.store(false, Ordering::SeqCst);
+        }
+    }
 
     /// The queue is full and has a writer marker (so the bound applies), until this is dropped.
     pub struct FullQueue {
@@ -708,6 +899,218 @@ mod tests {
         )
         .await;
         assert_eq!(audit_rows_lost(), lost_before + 1);
+    }
+
+    /// Emits the event so that it turns into an audit row (the layer is installed only for the
+    /// call, see `test_hooks::emit_as_audit_row`)
+    fn emit_row(event: crate::logging::WinRmAuditEvent) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber =
+            tracing_subscriber::registry().with(crate::logging::make_database_logger_layer());
+        tracing::subscriber::with_default(subscriber, || event.emit());
+    }
+
+    fn subject() -> crate::logging::WinRmAuditSubject {
+        crate::logging::WinRmAuditSubject {
+            session_id: Uuid::new_v4(),
+            user_id: warpgate_common::UserId(Uuid::new_v4()),
+            username: "alice".into(),
+            target_id: warpgate_common::TargetId(Uuid::new_v4()),
+            target_name: "srv1".into(),
+        }
+    }
+
+    fn command_started(message_id: &str) -> crate::logging::WinRmAuditEvent {
+        crate::logging::WinRmAuditEvent::CommandStarted {
+            subject: subject(),
+            shell_id: Some("S".into()),
+            command_id: None,
+            kind: "cmd",
+            command: "whoami".into(),
+            command_truncated: false,
+            command_length: None,
+            command_sha256: None,
+            body_length: 1,
+            body_sha256: "00".into(),
+            message_id: Some(message_id.into()),
+            continuation: false,
+            payload_length: None,
+            payload_sha256: None,
+            script: None,
+        }
+    }
+
+    fn other_event() -> crate::logging::WinRmAuditEvent {
+        crate::logging::WinRmAuditEvent::AuditFailed {
+            subject: subject(),
+            reason: "test",
+        }
+    }
+
+    /// Takes the database to store directly into, as the writer's installation does
+    fn set_database(db: Option<DatabaseConnection>) {
+        *QUEUE.database.lock().unwrap() = db;
+    }
+
+    #[tokio::test]
+    async fn captured_rows_are_held_back_and_released_in_order() {
+        let _turn = SERIAL.lock().await;
+        empty_queue_with_writer();
+        let (_, rows) = capture_audit_rows(|| {
+            emit_row(other_event());
+            emit_row(command_started("m1"));
+        });
+        assert!(rows.holds_command_start());
+        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(
+            QUEUE.lock().entries.len(),
+            0,
+            "nothing is queued while held"
+        );
+        // outside a capture the same events are queued
+        emit_row(other_event());
+        assert_eq!(QUEUE.lock().entries.len(), 1);
+        rows.release();
+        let state = QUEUE.lock();
+        assert_eq!(state.entries.len(), 3);
+        let types: Vec<_> = state
+            .entries
+            .iter()
+            .map(|e| match &e.values {
+                ActiveValue::Set(v) => v["_type"].as_str().unwrap_or_default().to_owned(),
+                _ => String::new(),
+            })
+            .collect();
+        assert!(types[1].contains("AuditFailed") && types[2] == "WinRmCommandStarted1");
+        drop(state);
+        empty_queue_with_writer();
+        QUEUE.writer_installed.store(false, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn a_row_that_is_not_a_command_start_is_not_taken_for_one() {
+        let _turn = SERIAL.lock().await;
+        let (_, rows) = capture_audit_rows(|| emit_row(other_event()));
+        assert!(!rows.holds_command_start());
+        assert!(!rows.is_empty());
+        let (_, nothing) = capture_audit_rows(|| ());
+        assert!(nothing.is_empty() && !nothing.holds_command_start());
+    }
+
+    #[tokio::test]
+    async fn a_command_start_is_committed_before_the_call_returns_and_skips_the_queue() {
+        let _turn = SERIAL.lock().await;
+        let db = db().await;
+        set_database(Some(db.clone()));
+        empty_queue_with_writer();
+        let (_, rows) = capture_audit_rows(|| {
+            emit_row(other_event());
+            emit_row(command_started("m-stored"));
+        });
+        rows.store_before_forwarding(Duration::from_secs(5))
+            .await
+            .expect("stored");
+        // committed by the time the call returns
+        assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 2);
+        assert_eq!(QUEUE.lock().entries.len(), 0, "the queue was not used");
+        set_database(None);
+        QUEUE.writer_installed.store(false, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn a_database_that_refuses_the_row_refuses_the_command() {
+        let _turn = SERIAL.lock().await;
+        let db = db().await;
+        db.clone().close().await.unwrap();
+        set_database(Some(db));
+        empty_queue_with_writer();
+        let refused_before = audit_start_rows_refused();
+        let (_, rows) = capture_audit_rows(|| emit_row(command_started("m-refused")));
+        let failed = rows
+            .store_before_forwarding(Duration::from_secs(5))
+            .await
+            .expect_err("a closed database stores nothing");
+        assert_eq!(audit_start_rows_refused(), refused_before + 1);
+        // nothing was handed to the queue behind the refusal's back
+        assert_eq!(QUEUE.lock().entries.len(), 0);
+        let _ = failed;
+        set_database(None);
+        QUEUE.writer_installed.store(false, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn a_database_that_does_not_answer_refuses_the_command_after_the_wait() {
+        let _turn = SERIAL.lock().await;
+        let db = db().await;
+        set_database(Some(db));
+        #[cfg(feature = "test-hooks")]
+        {
+            test_hooks::STALL.store(true, Ordering::SeqCst);
+            let (_, rows) = capture_audit_rows(|| emit_row(command_started("m-stalled")));
+            let started = Instant::now();
+            let failed = rows
+                .store_before_forwarding(Duration::from_millis(300))
+                .await
+                .expect_err("a stalled insert is not waited for ever");
+            assert!(
+                failed.uncertain,
+                "an insert without an answer may have committed"
+            );
+            assert!(started.elapsed() >= Duration::from_millis(300));
+            test_hooks::STALL.store(false, Ordering::SeqCst);
+        }
+        set_database(None);
+    }
+
+    #[tokio::test]
+    async fn without_a_writer_the_rows_are_queued_as_before() {
+        let _turn = SERIAL.lock().await;
+        set_database(None);
+        empty_queue_with_writer();
+        QUEUE.writer_installed.store(false, Ordering::SeqCst);
+        let (_, rows) = capture_audit_rows(|| emit_row(command_started("m-no-writer")));
+        rows.store_before_forwarding(Duration::from_secs(1))
+            .await
+            .expect("nothing to refuse for");
+        assert_eq!(QUEUE.lock().entries.len(), 1);
+        QUEUE.lock().entries.clear();
+    }
+
+    /// Measures what one command start costs on the request path: a direct insert of one row
+    /// against sqlite, in memory and in a file (run with `--ignored --nocapture`).
+    #[tokio::test]
+    #[ignore = "a measurement"]
+    async fn measure_the_direct_insert() {
+        let _turn = SERIAL.lock().await;
+        let memory = db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = sea_orm::Database::connect(format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("log.db").display()
+        ))
+        .await
+        .unwrap();
+        warpgate_db_migrations::migrate_database(&file)
+            .await
+            .unwrap();
+        for (name, db) in [("memory", memory), ("file", file)] {
+            set_database(Some(db));
+            let mut micros = Vec::new();
+            for i in 0..300 {
+                let (_, rows) = capture_audit_rows(|| emit_row(command_started(&format!("m{i}"))));
+                let at = std::time::Instant::now();
+                rows.store_before_forwarding(Duration::from_secs(5))
+                    .await
+                    .unwrap();
+                micros.push(at.elapsed().as_micros());
+            }
+            micros.sort_unstable();
+            eprintln!(
+                "sqlite {name}: median {} us, p95 {} us, max {} us",
+                micros[150], micros[285], micros[299]
+            );
+        }
+        set_database(None);
     }
 
     #[test]

@@ -333,6 +333,11 @@ impl RequestInfo {
             .is_some_and(|action| action.ends_with("/transfer/Create"))
     }
 
+    /// Whether the request is a `Command` that is audited as started.
+    pub const fn is_command(&self) -> bool {
+        matches!(self.pending, Pending::CommandStarted { .. })
+    }
+
     /// Whether the request is a `Receive`, the long poll that clients repeat.
     pub fn is_receive(&self) -> bool {
         self.action

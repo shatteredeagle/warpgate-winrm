@@ -32,9 +32,9 @@ use super::relay::{ClientTimers, HOLD_DEADLINE, MAX_HELD, Prepared, prepare_boun
 use super::respond;
 use super::response::{
     AbortConnection, BASIC_ON_PLAIN_HTTP, BODY_NOT_SEALABLE, ConnectionAborted, FinishResponse,
-    PLAIN_NEEDS_SEALING, ResponseBody, audit_gate, challenge, empty_body, fault_response, plain,
-    plain_close, plain_status, refusal_response, refusal_response_for, respond, sealed_response,
-    session_ended,
+    PLAIN_NEEDS_SEALING, ResponseBody, audit_gate, audit_unavailable_response, challenge,
+    empty_body, fault_response, plain, plain_close, plain_status, refusal_response,
+    refusal_response_for, respond, sealed_response, session_ended,
 };
 use super::route::check_route;
 use crate::audit::{HttpMeta, ParsedRequest, Refusal as AuditRefusal, RefusalKind, RequestInfo};
@@ -44,7 +44,7 @@ use crate::correlator::{ObserverCell, ObserverPoisoned, RecordingFailed, WinRmTa
 use crate::ephemeral::{CredentialCell, CredentialKey, EphemeralVault};
 use crate::pending_receives::PendingReceive;
 use crate::recording::Exchange;
-use crate::state::{ShellAccess, ShellOwner, StatePort};
+use crate::state::{ShellAccess, ShellEffect, ShellOwner, StatePort};
 
 /// A request body must arrive within this long once its headers did (a slow
 /// sender would otherwise hold the connection and its buffer indefinitely).
@@ -303,14 +303,59 @@ pub(super) struct Arrival<'a> {
     pub deny_disconnect: bool,
 }
 
-/// A request that was not audited because the session ended or its observer is unusable: it is
-/// not forwarded, and the connection is closed.
+/// A request that was not audited, so it is not forwarded.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct RequestAborted;
+pub(super) enum RequestAborted {
+    /// The session ended or its observer is unusable: the connection is closed.
+    Ended,
+    /// The request starts a command and its audit row could not be committed to the database
+    /// in time: it is refused with a 503, and what the audit did to the shell state is undone.
+    StartNotStored,
+}
 
 impl From<ObserverPoisoned> for RequestAborted {
     fn from(_: ObserverPoisoned) -> Self {
-        Self
+        Self::Ended
+    }
+}
+
+/// How long the row of a command start may take to be committed before the command is refused.
+const COMMAND_START_STORE_WAIT: Duration = Duration::from_secs(3);
+
+/// Why the audit of a command start is undone, as the `WinRmRequestBlocked` row says it.
+const START_NOT_STORED: AuditRefusal = AuditRefusal {
+    kind: RefusalKind::Unauditable,
+    status: 503,
+    reason: "the audit log could not store the start of the command",
+};
+
+/// What is undone when a request that the observer let through is not forwarded after all: the
+/// observer gives back what it held for the request and audits it as blocked. Armed while the
+/// start row is being stored; when the request is dropped in that time (the client left) this
+/// runs from a task, so that the slot of the decoder is not held for good.
+struct UndoOnDrop {
+    observer: ObserverCell,
+    info: Option<RequestInfo>,
+}
+
+impl UndoOnDrop {
+    const fn disarm(&mut self) -> Option<RequestInfo> {
+        self.info.take()
+    }
+}
+
+impl Drop for UndoOnDrop {
+    fn drop(&mut self) {
+        let (Some(info), Ok(runtime)) = (self.info.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let observer = self.observer.clone();
+        runtime.spawn(async move {
+            let _ = observer
+                .with(|observer| observer.on_request_not_forwarded(&info, &START_NOT_STORED))
+                .await;
+        });
     }
 }
 
@@ -363,7 +408,7 @@ pub(super) async fn audit_request<S: StatePort>(
         deny_disconnect,
     } = arrival;
     if observer.is_poisoned() {
-        return Err(RequestAborted);
+        return Err(RequestAborted::Ended);
     }
     let parsed = ParsedRequest::parse(body.clone());
     let timers = ClientTimers::of_request(parsed.operation_timeout());
@@ -390,7 +435,7 @@ pub(super) async fn audit_request<S: StatePort>(
                     // once does not make a loop of it
                     tokio::select! {
                         biased;
-                        () = closed.cancelled() => return Err(RequestAborted),
+                        () = closed.cancelled() => return Err(RequestAborted::Ended),
                         () = tokio::time::sleep_until(fault_not_before) => {}
                     }
                 }
@@ -398,14 +443,57 @@ pub(super) async fn audit_request<S: StatePort>(
             }
         },
     };
-    let mut info = observer
+    let (mut info, start_rows) = observer
         .with(|observer| {
             observer.set_allow_wmi(allow_wmi);
-            let (info, effects) = observer.on_request(parsed, http, &access);
+            // the rows of the request are held back until it is known whether it goes out
+            let ((info, effects), rows) = warpgate_core::logging::capture_audit_rows(|| {
+                observer.on_request(parsed, http, &access)
+            });
             state.enqueue(who, effects);
-            info
+            if info.refusal.is_none() && rows.holds_command_start() {
+                (info, Some(rows))
+            } else {
+                // not forwarded, or not a command start: queued, in order, as ever
+                rows.release();
+                (info, None)
+            }
         })
         .await?;
+    // A command is forwarded only when the row that says it was submitted is committed to the
+    // database: the row is stored directly (not through the queue), and a request whose row is
+    // not stored is refused with what the audit did for it undone
+    if let Some(rows) = start_rows {
+        let mut undo = UndoOnDrop {
+            observer: observer.clone(),
+            info: Some(info.clone()),
+        };
+        if rows
+            .store_before_forwarding(COMMAND_START_STORE_WAIT)
+            .await
+            .is_err()
+        {
+            if let Some(info) = undo.disarm() {
+                observer
+                    .with(|observer| observer.on_request_not_forwarded(&info, &START_NOT_STORED))
+                    .await?;
+                // a command id the client chose is known to the shell state since the audit
+                if let (Some(shell_id), Some(command_id)) = (&info.shell_id, &info.command_id)
+                    && info.is_command()
+                {
+                    state.enqueue(
+                        who,
+                        vec![ShellEffect::CommandEnded {
+                            shell_id: shell_id.clone(),
+                            command_id: command_id.clone(),
+                        }],
+                    );
+                }
+            }
+            return Err(RequestAborted::StartNotStored);
+        }
+        undo.disarm();
+    }
     // A `Create` that names this id is refused until the answer to the `Delete` is done with
     if let Some(shell_id) = info.deleted_shell().map(str::to_owned) {
         info.hold_ending(state.ending(who, &shell_id));
@@ -966,9 +1054,11 @@ impl ConnectionState {
             }
         };
 
-        // A request is audited before it is forwarded, and its row waits in a bounded queue
-        // for the database: when the queue stays full the request is refused rather than
-        // let in with a row that exists only in memory.
+        // A request is audited before it is forwarded. Its rows wait in a bounded queue for the
+        // database: when the queue stays full the request is refused rather than let in over the
+        // bound. That bounds the backlog only. The row that says a command was submitted does not
+        // wait in the queue: `audit_request` commits it to the database before the request is
+        // let go on, and refuses the request when it cannot.
         audit_gate(AUDIT_ROOM_WAIT).await.inspect_err(|_| {
             error!(
                 username = %connection.username,
@@ -988,7 +1078,7 @@ impl ConnectionState {
         };
         let state = self.state.clone();
         let read_at = tokio::time::Instant::now();
-        let Ok((mut info, timers)) = audit_request(
+        let (mut info, timers) = match audit_request(
             &session.observer,
             &state,
             who,
@@ -1002,8 +1092,16 @@ impl ConnectionState {
             },
         )
         .await
-        else {
-            return Err(session_ended());
+        {
+            Ok(audited) => audited,
+            Err(RequestAborted::Ended) => return Err(session_ended()),
+            Err(RequestAborted::StartNotStored) => {
+                error!(
+                    username = %connection.username,
+                    "The start of a command could not be stored in the audit log: the request is refused and not forwarded"
+                );
+                return Err(audit_unavailable_response());
+            }
         };
         // what a refusal for the lack of a credential says, and to whom
         let fault_target = who_target_name(&session);
@@ -1439,7 +1537,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
-    use crate::state::{EndingToken, ShellEffect, StateFailed};
+    use crate::state::{EndingToken, StateFailed};
 
     fn fixture(name: &str) -> Bytes {
         Bytes::from(
@@ -1810,7 +1908,7 @@ mod tests {
         let _ = cell.with_blocking(|_| panic!("poison the observer")).await;
         assert!(matches!(
             audit(&cell, &state, who(), false, &http, &body).await,
-            Err(RequestAborted)
+            Err(RequestAborted::Ended)
         ));
     }
 
@@ -1963,6 +2061,238 @@ mod tests {
             state.enqueued.lock().unwrap().as_slice(),
             [ShellEffect::Attach { .. }]
         ));
+    }
+
+    /// An observer whose events are audited for real (they become audit rows) and also kept.
+    fn auditing_observer() -> (ObserverCell, Arc<Mutex<Vec<WinRmAuditEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let kept = events.clone();
+        let observer = ObserverCell::new(crate::audit::ExchangeObserver::with_sink(
+            crate::audit::SessionAuditContext {
+                session_id: uuid::Uuid::new_v4(),
+                user_id: warpgate_common::UserId(uuid::Uuid::new_v4()),
+                username: "alice".into(),
+                target_id: warpgate_common::TargetId(uuid::Uuid::new_v4()),
+                target_name: "srv1".into(),
+                client_ip: None,
+            },
+            Box::new(move |event| {
+                kept.lock().unwrap().push(event.clone());
+                warpgate_core::logging::test_hooks::emit_as_audit_row(&event);
+            }),
+        ));
+        (observer, events)
+    }
+
+    async fn migrated_database() -> sea_orm::DatabaseConnection {
+        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        warpgate_db_migrations::migrate_database(&db).await.unwrap();
+        db
+    }
+
+    /// The `Command` fixture, with a command id the client chose (so the shell state hears of it)
+    fn command_with_id() -> Bytes {
+        let xml = String::from_utf8(fixture("winrs_command_req.xml").to_vec()).unwrap();
+        Bytes::from(xml.replace(
+            "<rsp:CommandLine>",
+            r#"<rsp:CommandLine CommandId="AAAAAAAA-0000-0000-0000-000000000001">"#,
+        ))
+    }
+
+    async fn stored_rows(
+        db: &sea_orm::DatabaseConnection,
+    ) -> Vec<warpgate_db_entities::LogEntry::Model> {
+        use sea_orm::EntityTrait;
+        warpgate_db_entities::LogEntry::Entity::find()
+            .all(db)
+            .await
+            .unwrap()
+    }
+
+    fn is_command_start(row: &warpgate_db_entities::LogEntry::Model) -> bool {
+        row.values["_type"] == "WinRmCommandStarted1"
+    }
+
+    /// The row of a command start is committed by the time the audit hands the request back,
+    /// which is before anything can forward it (the handler forwards only what comes back
+    /// `Ok`). The handler itself needs a database-backed `Services` that no test here builds:
+    /// the order inside it is checked in the source by
+    /// `a_command_start_is_stored_before_the_request_can_be_forwarded` in `response.rs`.
+    #[tokio::test]
+    async fn the_start_row_of_a_command_is_committed_when_the_audit_returns() {
+        let db = migrated_database().await;
+        let _direct =
+            warpgate_core::logging::test_hooks::use_database_for_command_starts(db.clone());
+        let (observer, _) = auditing_observer();
+        let state = State::new(Prepare::Access(OWNER));
+
+        let info = audit(
+            &observer,
+            &state,
+            who(),
+            false,
+            &HttpMeta::default(),
+            &fixture("winrs_command_req.xml"),
+        )
+        .await
+        .unwrap();
+
+        assert!(info.refusal.is_none());
+        let rows = stored_rows(&db).await;
+        let starts: Vec<_> = rows.iter().filter(|row| is_command_start(row)).collect();
+        assert_eq!(starts.len(), 1, "{rows:?}");
+        assert_eq!(
+            starts[0].values["message_id"],
+            "uuid:e63711b5-bc62-4269-84c8-b6d52670c802"
+        );
+        // a request that starts nothing does not take this path
+        let before = stored_rows(&db).await.len();
+        audit(
+            &observer,
+            &state,
+            who(),
+            false,
+            &HttpMeta::default(),
+            &fixture("winrs_receive_req.xml"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored_rows(&db).await.len(), before);
+    }
+
+    #[tokio::test]
+    async fn a_command_whose_start_row_cannot_be_stored_is_refused_and_its_effects_undone() {
+        let db = migrated_database().await;
+        let _direct =
+            warpgate_core::logging::test_hooks::use_database_for_command_starts(db.clone());
+        let (observer, events) = auditing_observer();
+        let state = State::new(Prepare::Access(OWNER));
+        db.clone().close().await.unwrap();
+        let refused_before = warpgate_core::logging::audit_start_rows_refused();
+
+        let outcome = audit(
+            &observer,
+            &state,
+            who(),
+            false,
+            &HttpMeta::default(),
+            &command_with_id(),
+        )
+        .await;
+
+        assert_eq!(outcome.unwrap_err(), RequestAborted::StartNotStored);
+        assert_eq!(
+            warpgate_core::logging::audit_start_rows_refused(),
+            refused_before + 1
+        );
+        // what the audit did for the request was undone: the shell state was told the command
+        // started and then that it ended
+        let effects = state.enqueued.lock().unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [
+                    ShellEffect::Attach { .. },
+                    ShellEffect::CommandStarted { command_id: started, .. },
+                    ShellEffect::CommandEnded { command_id: ended, .. },
+                ] if started == ended
+            ),
+            "{effects:?}"
+        );
+        // and the audit says the request was not forwarded
+        let events = events.lock().unwrap();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                WinRmAuditEvent::RequestBlocked { status: 503, reason, .. }
+                    if *reason == START_NOT_STORED.reason
+            )),
+            "{events:?}"
+        );
+        // the answer is a 503 with a Retry-After, and nothing was forwarded: the handler returns it
+        // in place of the request going on
+        let answer = audit_unavailable_response();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer.headers().contains_key(http::header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn a_database_that_does_not_answer_refuses_the_command_after_three_seconds() {
+        let db = migrated_database().await;
+        let direct = warpgate_core::logging::test_hooks::use_database_for_command_starts(db);
+        let (observer, events) = auditing_observer();
+        let state = State::new(Prepare::Access(OWNER));
+        direct.stall_inserts(true);
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+
+        let outcome = audit(
+            &observer,
+            &state,
+            who(),
+            false,
+            &HttpMeta::default(),
+            &fixture("winrs_command_req.xml"),
+        )
+        .await;
+
+        assert_eq!(outcome.unwrap_err(), RequestAborted::StartNotStored);
+        assert!(started.elapsed() >= COMMAND_START_STORE_WAIT);
+        assert!(started.elapsed() < COMMAND_START_STORE_WAIT * 2);
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event, WinRmAuditEvent::RequestBlocked { status: 503, .. }))
+        );
+    }
+
+    /// A client that leaves while the row is being stored must not leave the observer holding
+    /// what the request held: the undo runs from a task when the request is dropped.
+    #[tokio::test]
+    async fn a_request_dropped_while_its_start_row_is_stored_is_undone() {
+        let db = migrated_database().await;
+        let direct = warpgate_core::logging::test_hooks::use_database_for_command_starts(db);
+        let (observer, events) = auditing_observer();
+        let state = Arc::new(State::new(Prepare::Access(OWNER)));
+        direct.stall_inserts(true);
+        let task = {
+            let (observer, state) = (observer.clone(), state.clone());
+            tokio::spawn(async move {
+                let _ = audit(
+                    &observer,
+                    &*state,
+                    who(),
+                    false,
+                    &HttpMeta::default(),
+                    &fixture("winrs_command_req.xml"),
+                )
+                .await;
+            })
+        };
+        // the audit is stored (stalled): it has not returned
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task.is_finished());
+        task.abort();
+        let _ = task.await;
+        for _ in 0..200 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event, WinRmAuditEvent::RequestBlocked { status: 503, .. }))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "the dropped request was not undone: {:?}",
+            events.lock().unwrap()
+        );
     }
 
     /// The effects of a request are handed over from inside the observer's critical section:

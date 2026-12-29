@@ -16,8 +16,9 @@ mod winrm_events;
 #[doc(hidden)]
 pub use audit_queue::test_hooks;
 pub use audit_queue::{
-    audit_requests_refused, audit_rows_lost, drain_database_logger, flush_database_logger,
-    install_database_logger, wait_for_audit_room,
+    CapturedRows, NotStored, audit_requests_refused, audit_rows_lost, audit_start_rows_refused,
+    capture_audit_rows, drain_database_logger, flush_database_logger, install_database_logger,
+    wait_for_audit_room,
 };
 pub use database::{format_related_ids, make_database_logger_layer};
 pub use escape::escape_control_chars;

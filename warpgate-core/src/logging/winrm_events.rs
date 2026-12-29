@@ -426,6 +426,10 @@ pub enum WinRmAuditEvent {
     },
 }
 
+/// The `_type` of the row of a command that was submitted, which the audit stores before the
+/// command is forwarded.
+pub(super) const COMMAND_STARTED_TYPE: &str = "WinRmCommandStarted1";
+
 impl From<WinRmAuditEvent> for AuditEvent {
     fn from(event: WinRmAuditEvent) -> Self {
         Self::WinRm(event)
@@ -681,7 +685,7 @@ impl WinRmAuditEvent {
             } => {
                 info!(
                     target: "audit",
-                    _type = "WinRmCommandStarted1",
+                    _type = COMMAND_STARTED_TYPE,
                     session = %subject.session_id,
                     user_id = %subject.user_id,
                     username = %subject.username,

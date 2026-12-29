@@ -112,10 +112,19 @@ pub(super) fn plain_close(status: StatusCode, text: &'static str) -> Response<Re
 /// The answer to a request that is not let in because the audit rows of earlier ones are
 /// still waiting for the database. The connection is closed so that the retry starts afresh.
 pub(super) fn audit_backlog_response() -> Response<ResponseBody> {
-    let mut response = plain_close(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "The audit log is behind, try again in a few seconds\n",
-    );
+    audit_refusal_response("The audit log is behind, try again in a few seconds\n")
+}
+
+/// The answer to a command whose audit row could not be committed to the database in time. The
+/// command was not forwarded; the client may send it again.
+pub(super) fn audit_unavailable_response() -> Response<ResponseBody> {
+    audit_refusal_response(
+        "The audit log could not record the command, so it was not run. Try again in a few seconds\n",
+    )
+}
+
+fn audit_refusal_response(text: &'static str) -> Response<ResponseBody> {
+    let mut response = plain_close(StatusCode::SERVICE_UNAVAILABLE, text);
     response.headers_mut().insert(
         http::header::RETRY_AFTER,
         http::HeaderValue::from_static("5"),
@@ -383,6 +392,42 @@ mod tests {
                 "{name} must go through audit_gate"
             );
         }
+    }
+
+    /// Source-level check, NOT a behavioural one (see the test above for why): in `handle_inner`
+    /// a request is audited before the target is dialled or anything is forwarded, and an audit
+    /// that could not store the start of a command ends the request with the 503 instead of
+    /// letting it go on; `audit_request` commits the start row before it returns `Ok`, and
+    /// queues rows only for requests that are not a command start.
+    #[test]
+    fn a_command_start_is_stored_before_the_request_can_be_forwarded() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server");
+        let request = std::fs::read_to_string(format!("{dir}/request.rs")).unwrap();
+        let request: String = request
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let handler = &request[request.find("async fn handle_inner").unwrap()..];
+        let audited = handler.find("audit_request(").unwrap();
+        for forward in [
+            "forward_detached(",
+            "connect_upstream(",
+            "UpstreamClient::connect",
+        ] {
+            if let Some(at) = handler.find(forward) {
+                assert!(audited < at, "`{forward}` comes before the audit");
+            }
+        }
+        let refused = handler.find("RequestAborted::StartNotStored").unwrap();
+        assert!(audited < refused && refused < handler.find("connect_upstream(").unwrap());
+        assert!(handler[refused..].contains("audit_unavailable_response()"));
+        // inside audit_request: the store is awaited before the function can return Ok
+        let audit = &request[request.find("fn audit_request<").unwrap()..];
+        let audit = &audit[..audit.find("\n}\n").unwrap()];
+        let stored = audit.find("store_before_forwarding(").unwrap();
+        assert!(stored < audit.rfind("Ok((info, timers))").unwrap());
+        assert!(audit.contains("return Err(RequestAborted::StartNotStored)"));
     }
 
     #[test]
