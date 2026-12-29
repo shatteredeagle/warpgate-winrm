@@ -13,6 +13,10 @@ The fork keeps its changes in new crates and a small number of edits to upstream
 
 Fork migrations use numbers above upstream's highest. After a rebase onto a release that adds migrations, renumber fork migrations that have not been released, and keep the released ones as they are.
 
+## The audit queue
+
+The fail-closed audit queue is `warpgate-core/src/logging/audit_queue.rs`; `logging/database.rs` is upstream's file with a one-line hook (the tracing layer calls `audit_queue::push_entry`). After rebasing, check that `database.rs` still has that one line and that nothing calls upstream's `install_database_logger` / `flush_database_logger` through `logging::database::`: `scripts/fork/check-audit-queue.sh` does both and runs in the fmt job of the CI.
+
 ## Releases
 
 Tag `v<upstream version>-winrm.<n>` on the fork branch. The release workflow builds the image, pushes it to GHCR and creates the GitHub Release; see [GITHUB-CI.md](GITHUB-CI.md). `scripts/fork/build-image.sh` does the same by hand.

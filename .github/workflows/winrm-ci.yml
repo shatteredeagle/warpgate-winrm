@@ -35,6 +35,8 @@ jobs:
         run: |
           cargo fmt --check
           cargo fmt-toml --check
+      - name: Nothing uses upstream's audit logger
+        run: scripts/fork/check-audit-queue.sh
 
   clippy:
     runs-on: ubuntu-24.04
