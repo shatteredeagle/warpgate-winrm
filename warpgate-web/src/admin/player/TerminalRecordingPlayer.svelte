@@ -155,7 +155,8 @@
         },
     )
 
-    const { mode, timestamp, duration, seekPercent, sessionIsLive } = player
+    const { mode, timestamp, duration, seekPercent, sessionIsLive, skipIdle } =
+        player
     $: seekInputValue = $seekPercent
 
     onDestroy(() => {
@@ -184,6 +185,7 @@
 
         // Hold the spinner until the terminal reflects the recording.
         await player.paintInitial()
+        player.setSkipIdle(true)
         player.start()
         loading = false
     })
@@ -341,6 +343,8 @@
         timestamp={$timestamp}
         bind:seekInputValue
         hidden={loading}
+        skipIdle={$skipIdle}
+        onToggleSkipIdle={() => player.setSkipIdle(!$skipIdle)}
         isLive={$sessionIsLive === true}
         liveActive={$mode === 'live'}
         onTogglePlaying={() => player.togglePlaying()}

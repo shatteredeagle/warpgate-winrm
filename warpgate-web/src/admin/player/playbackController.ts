@@ -13,6 +13,11 @@ export type PlayerMode = 'paused' | 'playing' | 'live'
 const STEP_INTERVAL_MS = 100
 const STEP_S = 0.1
 
+// Longest stretch of recorded time that plays back in real time when idle skipping is on.
+// Longer gaps between two items are shortened to this. Playback only: recorded times
+// (and so the scrubber and the duration) are unchanged.
+export const IDLE_CAP_S = 2
+
 interface TimedItem {
     time: number
 }
@@ -50,6 +55,8 @@ export class PlaybackController<T extends TimedItem> {
     readonly seekPercent = writable(0)
     // null until the live stream reports; true while the session is still running.
     readonly sessionIsLive = writable<boolean | null>(null)
+    // Cap idle gaps while playing. Off by default; a player opts in.
+    readonly skipIdle = writable(false)
 
     private readonly data: RangeStream
     private stream: LiveRecordingStream | null = null
@@ -62,6 +69,7 @@ export class PlaybackController<T extends TimedItem> {
     private currentMode: PlayerMode = 'paused'
     private currentTimestamp = 0
     private currentDuration = 0
+    private skippingIdle = false
 
     constructor(
         private readonly urls: { data: string; stream: string },
@@ -121,6 +129,11 @@ export class PlaybackController<T extends TimedItem> {
             },
         })
         this.step()
+    }
+
+    setSkipIdle(on: boolean): void {
+        this.skippingIdle = on
+        this.skipIdle.set(on)
     }
 
     destroy(): void {
@@ -277,9 +290,14 @@ export class PlaybackController<T extends TimedItem> {
             this.currentMode === 'playing' &&
             this.currentTimestamp < this.currentDuration
         ) {
-            this.seek(
-                Math.min(this.currentDuration, this.currentTimestamp + STEP_S),
-            )
+            let target = this.currentTimestamp + STEP_S
+            // The pump leaves the item just past the playhead buffered, so the gap
+            // ahead is known without reading. Jump to IDLE_CAP_S before it.
+            const next = this.skippingIdle ? this.data.peekPending<T>() : null
+            if (next && next.time - IDLE_CAP_S > target) {
+                target = next.time - IDLE_CAP_S
+            }
+            this.seek(Math.min(this.currentDuration, target))
         }
         setTimeout(this.step, STEP_INTERVAL_MS)
     }

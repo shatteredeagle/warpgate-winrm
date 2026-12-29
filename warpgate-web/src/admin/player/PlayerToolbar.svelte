@@ -3,6 +3,7 @@
         faCircle,
         faExpand,
         faFastForward,
+        faForward,
         faPause,
         faPlay,
     } from '@fortawesome/free-solid-svg-icons'
@@ -24,6 +25,9 @@
     export let liveActive = false
     // Optional per-bucket (0..1) input-density band drawn behind the scrubber.
     export let heatmap: number[] | null = null
+    // Optional "skip idle time" toggle; hidden while `skipIdle` is null.
+    export let skipIdle: boolean | null = null
+    export let onToggleSkipIdle: () => void = () => {}
     export let onTogglePlaying: () => void
     export let onToggleFullscreen: () => void
     export let onGoLive: () => void
@@ -98,6 +102,19 @@
             on:input={() => onSeek(seekInputValue)}
         >
     </div>
+    {#if skipIdle !== null}
+        <button
+            type="button"
+            id="skip-idle-button"
+            class="btn btn-link skip-idle"
+            class:active={skipIdle}
+            aria-pressed={skipIdle}
+            on:click={onToggleSkipIdle}
+        >
+            <Fa icon={faForward} fw />
+            <span>Skip idle time</span>
+        </button>
+    {/if}
     <button type="button" class="btn btn-link" on:click={onToggleFullscreen}>
         <Fa icon={faExpand} fw />
     </button>
@@ -118,6 +135,25 @@
 
         &:hover :global(svg) {
             transform: scale(1.2);
+        }
+    }
+
+    .skip-idle {
+        display: flex;
+        align-items: center;
+        flex: none;
+        font-size: 0.75rem;
+        white-space: nowrap;
+        text-decoration: none;
+        opacity: 0.55;
+
+        &.active {
+            opacity: 1;
+            color: #fff;
+        }
+
+        span {
+            margin-left: 4px;
         }
     }
 

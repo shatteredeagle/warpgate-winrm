@@ -77,6 +77,11 @@ export class RangeStream {
         return null
     }
 
+    // The next item if one is already buffered (put back by `push`), without reading.
+    peekPending<T>(): T | null {
+        return (this.pending as T | null) ?? null
+    }
+
     // Put back the item that overshot the seek target, so the next pump starts with it.
     push(item: unknown): void {
         this.pending = item
