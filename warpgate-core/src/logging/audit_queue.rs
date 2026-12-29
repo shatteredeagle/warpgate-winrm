@@ -60,7 +60,10 @@ struct State {
 /// [`flush_database_logger`] stores them. Nothing here blocks the thread that
 /// emitted an event. The queue has a soft bound: a request that must be audited
 /// before it is forwarded asks [`wait_for_audit_room`] first and is refused when
-/// there is none, so that no command runs on a row that exists only in memory.
+/// there is none, so that a stalled database turns into refused requests and not into an
+/// unbounded backlog. The bound does not make a row durable: a request let in is forwarded
+/// once its row is queued, so up to [`QUEUE_BOUND`] rows can exist only in memory (and are lost
+/// when the process is killed); a row that cannot be stored is counted by [`audit_rows_lost`].
 /// The writer retries a failed insert before it gives an entry up, and a row given up
 /// is counted by [`audit_rows_lost`].
 struct Queue {
@@ -169,8 +172,9 @@ pub fn audit_requests_refused() -> u64 {
 /// Waits up to `max` for room in the audit queue and says whether there is some. A request
 /// that must be audited before it is forwarded asks this before it is let in; when the answer
 /// is no it is refused (and counted, see [`audit_requests_refused`]) instead of being admitted
-/// over the bound, so that a database that stalled turns into refused requests and not into
-/// commands that run with their audit row only in memory. Never blocks a thread.
+/// over the bound, so that a database that stalled turns into refused requests and not into an
+/// unbounded backlog of rows that exist only in memory. It bounds the backlog; it does not wait
+/// for any row to be stored. Never blocks a thread.
 pub async fn wait_for_audit_room(max: Duration) -> bool {
     let deadline = Instant::now() + max;
     loop {
@@ -214,10 +218,28 @@ fn unreachable(error: &DbErr) -> bool {
     .any(|marker| text.contains(marker))
 }
 
+/// Whether `error` says a row with this entry's id exists already. The id is fixed when the
+/// entry is made, so after an attempt that may have committed (it timed out, or the connection
+/// broke while the answer was on its way) this means the earlier attempt stored it.
+fn already_stored(error: &DbErr) -> bool {
+    if matches!(
+        error.sql_err(),
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+    ) {
+        return true;
+    }
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("unique constraint failed")
+        || text.contains("duplicate key")
+        || text.contains("duplicate entry")
+}
+
 /// Stores one entry with `insert`, retrying. An entry the database rejects is given up
 /// after `attempts` tries. While the database cannot be reached the entry stays at the head
 /// of the queue (the pause between tries grows to the cap) and the rows behind it are kept,
-/// until `outage_give_up` has passed. A given-up entry is counted.
+/// until `outage_give_up` has passed. A given-up entry is counted. A retry that finds the entry
+/// stored already, after an attempt that may have committed without the answer reaching us, is a
+/// success and not a loss.
 async fn store_entry<Insert, Inserting>(
     insert: Insert,
     entry: LogEntry::ActiveModel,
@@ -229,15 +251,21 @@ async fn store_entry<Insert, Inserting>(
     let started = Instant::now();
     let mut pause = policy.first_pause;
     let mut rejected = 0;
+    // an earlier attempt ended without an answer: it may have been stored all the same
+    let mut may_be_stored = false;
     loop {
         let (error, gone) = match timeout(policy.insert_timeout, insert(entry.clone())).await {
             Ok(Ok(())) => return,
             Ok(Err(error)) => {
+                if may_be_stored && already_stored(&error) {
+                    return;
+                }
                 let gone = unreachable(&error);
                 (format!("{error}"), gone)
             }
             Err(_) => ("the insert did not end in time".to_owned(), true),
         };
+        may_be_stored |= gone;
         let give_up = if gone {
             started.elapsed() >= policy.outage_give_up
         } else {
@@ -632,6 +660,54 @@ mod tests {
         .await;
         assert_eq!(tries.load(Ordering::SeqCst), FAST.attempts);
         assert_eq!(audit_rows_lost(), lost_before + 2);
+    }
+
+    /// An insert that committed but did not answer in time is retried, finds its own row, and is
+    /// not counted as lost (and is stored once).
+    #[tokio::test]
+    async fn a_timed_out_insert_that_committed_is_not_a_lost_row() {
+        let _turn = SERIAL.lock().await;
+        let db = db().await;
+        let lost_before = audit_rows_lost();
+        let tries = AtomicU32::new(0);
+        let policy = Policy {
+            insert_timeout: Duration::from_millis(200),
+            ..REAL_DB
+        };
+        store_entry(
+            |entry| {
+                let db = &db;
+                let first = tries.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    entry.insert(db).await.map(drop)?;
+                    if first {
+                        // committed, but the answer never comes
+                        std::future::pending().await
+                    }
+                    Ok(())
+                }
+            },
+            event("committed"),
+            policy,
+        )
+        .await;
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert_eq!(audit_rows_lost(), lost_before);
+        assert_eq!(LogEntry::Entity::find().count(&db).await.unwrap(), 1);
+
+        // a duplicate after an attempt that was refused, not lost in transit, is still a failure
+        let entry = event("twice");
+        entry.clone().insert(&db).await.unwrap();
+        store_entry(
+            |entry| {
+                let db = &db;
+                async move { entry.insert(db).await.map(drop) }
+            },
+            entry,
+            REAL_DB,
+        )
+        .await;
+        assert_eq!(audit_rows_lost(), lost_before + 1);
     }
 
     #[test]
