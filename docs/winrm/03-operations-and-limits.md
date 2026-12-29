@@ -345,6 +345,7 @@ The audit log (Log viewer, search `WinRm`) has the reason the client never sees.
 | The log has `WinRM is enabled on several Warpgate nodes` | A second node joined with WinRM enabled | The requirements in [Several Warpgate nodes](#several-warpgate-nodes) |
 | Warning at the top of the admin UI: `WinRM Kerberos keytab was not loaded` | A keytab others can read, an unreadable secret, bad base64 or a damaged file | Fix the file mode or content; the message clears when the keytab loads |
 | After swapping the Warpgate binary the browser keeps showing the old admin page (the footer shows the old version, the Targets page errors) | The browser cached the old web files of the previous build | Hard refresh (Ctrl+Shift+R) or open the admin UI in a private window |
+| Admin UI login succeeds but the page stays on the login screen (`Session cookie rejected: request host ... is not authorized`) | The session cookie is bound to `external_host`. Opening the admin UI by another name, such as `127.0.0.1` when `external_host` is `localhost`, is rejected | Open the admin UI with the `external_host` name (for example `https://localhost:18888/@warpgate/admin`). WinRM clients are not affected and can use `127.0.0.1` |
 
 ## Upgrading
 
