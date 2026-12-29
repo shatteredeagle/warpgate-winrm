@@ -60,7 +60,7 @@ use self::body::{BodyError, ReadError, SupplyBody, parse_supply, read_limited};
 use self::verify::{Verdict, verify};
 use super::auth::{Presented, Refusal, SelectionError, interpret, parse_basic, printable};
 use super::connection::{Authenticated, ConnectionState, Credentials, InFlight, Phase};
-use super::limits::{self, SUPPLY_BODY_LIMIT, SupplyGuard, SupplyVerdict};
+use super::limits::{self, SUPPLY_BODY_LIMIT, SupplyGuard, SupplyPermits, SupplyVerdict};
 use super::response::{BASIC_CHALLENGE, ConnectionAborted, FinishResponse, ResponseBody, respond};
 use super::route::{
     MANAGEMENT_METHODS, ManagementRoute, management_method_allowed, parse_management_route,
@@ -721,29 +721,8 @@ impl ConnectionState {
         let guard = SupplyGuard::global();
         // The place of the refusal budget is held from here until the target has answered
         let permit = match guard.check(who.user_id.0, target_id) {
-            Ok(permit) => permit,
-            Err(
-                SupplyVerdict::RateLimited { retry_after } | SupplyVerdict::Busy { retry_after },
-            ) => {
-                self.audit_supply_refused(who, &errors::RATE_LIMITED);
-                return Err(error_response(
-                    errors::RATE_LIMITED,
-                    Extras {
-                        retry_after: Some(retry_after),
-                        ..Extras::default()
-                    },
-                ));
-            }
-            Err(SupplyVerdict::Blocked { retry_after }) => {
-                self.audit_supply_refused(who, &errors::LOCKED);
-                return Err(error_response(
-                    errors::LOCKED,
-                    Extras {
-                        retry_after: Some(retry_after),
-                        ..Extras::default()
-                    },
-                ));
-            }
+            Ok(permit) => SupplyPermits::new(permit),
+            Err(verdict) => return Err(self.supply_budget_refusal(who, &verdict)),
         };
 
         if !is_json(&parts.headers) {
@@ -787,6 +766,13 @@ impl ConnectionState {
         if vault.len() >= MAX_CELLS && vault.get(&key).is_none() {
             return Err(refuse(errors::VAULT_FULL));
         }
+
+        // The Windows account has a budget of its own: it is the one the target locks out, and
+        // other users may be sending for it
+        let permit = match permit.with_account(guard, target_id, &account) {
+            Ok(permit) => permit,
+            Err(verdict) => return Err(self.supply_budget_refusal(who, &verdict)),
+        };
 
         // One request to the target with the account and password: a refusal stores nothing
         let verdict = {
@@ -874,6 +860,24 @@ impl ConnectionState {
         Ok(row
             .and_then(|row| row.node_id)
             .is_some_and(|owner| owner != self.services.cluster.node_id))
+    }
+
+    /// The answer to a supply that a budget does not allow, audited like the other refusals.
+    fn supply_budget_refusal(&self, who: &Who, verdict: &SupplyVerdict) -> Response<ResponseBody> {
+        let (error, retry_after) = match verdict {
+            SupplyVerdict::RateLimited { retry_after } | SupplyVerdict::Busy { retry_after } => {
+                (errors::RATE_LIMITED, *retry_after)
+            }
+            SupplyVerdict::Blocked { retry_after } => (errors::LOCKED, *retry_after),
+        };
+        self.audit_supply_refused(who, &error);
+        error_response(
+            error,
+            Extras {
+                retry_after: Some(retry_after),
+                ..Extras::default()
+            },
+        )
     }
 
     /// Writes `WinRmCredentialRefused1`, at most a few per address and minute like the other

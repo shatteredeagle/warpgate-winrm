@@ -189,7 +189,11 @@ pub fn reject_supplied(cell: &CredentialCell) -> bool {
         return false;
     }
     let key = cell.key();
-    crate::server::limits::SupplyGuard::global().refused_by_target(key.user_id, key.target_id);
+    crate::server::limits::SupplyGuard::global().refused_by_target(
+        key.user_id,
+        key.target_id,
+        cell.account(),
+    );
     true
 }
 

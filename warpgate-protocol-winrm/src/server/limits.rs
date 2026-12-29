@@ -332,13 +332,30 @@ impl SupplyEntry {
     }
 }
 
-/// Limits on the supplies of one user for one target, per node. They protect the account on the
-/// target (a wrong password sent again and again locks it out) and the node (every supply is a
-/// password check and a request to the target). Keyed by the Warpgate user and the target, not
-/// by address, so that the limit holds whichever way the client comes in.
+/// What a supply budget is kept for: one Warpgate user on one target, or one Windows account
+/// on one target (whoever supplies for it).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum SupplyKey {
+    UserTarget(uuid::Uuid, uuid::Uuid),
+    /// The account is lowercased: Windows does not tell `Admin` from `admin`
+    Account(uuid::Uuid, String),
+}
+
+impl SupplyKey {
+    pub fn account(target: uuid::Uuid, account: &str) -> Self {
+        Self::Account(target, account.to_lowercase())
+    }
+}
+
+/// Limits on the supplies per node. They protect the account on the target (a wrong password
+/// sent again and again locks it out) and the node (every supply is a password check and a
+/// request to the target). Keyed by the Warpgate user and the target, and also by the target and
+/// the Windows account (several users can be told to use the same account, and the target
+/// counts every wrong password against that one), not by address, so that the limit holds
+/// whichever way the client comes in.
 #[derive(Default)]
 pub struct SupplyGuard {
-    entries: Mutex<HashMap<(uuid::Uuid, uuid::Uuid), SupplyEntry>>,
+    entries: Mutex<HashMap<SupplyKey, SupplyEntry>>,
 }
 
 impl SupplyGuard {
@@ -350,7 +367,7 @@ impl SupplyGuard {
 
     fn with_entry<T>(
         &self,
-        key: (uuid::Uuid, uuid::Uuid),
+        key: &SupplyKey,
         now: Instant,
         f: impl FnOnce(&mut SupplyEntry) -> T,
     ) -> T {
@@ -358,17 +375,17 @@ impl SupplyGuard {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !entries.contains_key(&key) && entries.len() >= MAX_TRACKED_ADDRESSES {
+        if !entries.contains_key(key) && entries.len() >= MAX_TRACKED_ADDRESSES {
             entries.retain(|_, entry| {
                 entry.roll(now);
                 !entry.is_idle()
             });
         }
-        let entry = entries.entry(key).or_default();
+        let entry = entries.entry(key.clone()).or_default();
         entry.roll(now);
         let result = f(entry);
         if entry.is_idle() {
-            entries.remove(&key);
+            entries.remove(key);
         }
         result
     }
@@ -383,14 +400,19 @@ impl SupplyGuard {
         user: uuid::Uuid,
         target: uuid::Uuid,
     ) -> Result<SupplyPermit<'_>, SupplyVerdict> {
-        self.check_at((user, target), Instant::now())
+        self.check_at(&SupplyKey::UserTarget(user, target), Instant::now())
     }
 
-    fn check_at(
+    /// Like [`check`](Self::check), for the budget of the Windows account on the target
+    pub fn check_account(
         &self,
-        key: (uuid::Uuid, uuid::Uuid),
-        now: Instant,
+        target: uuid::Uuid,
+        account: &str,
     ) -> Result<SupplyPermit<'_>, SupplyVerdict> {
+        self.check_at(&SupplyKey::account(target, account), Instant::now())
+    }
+
+    fn check_at(&self, key: &SupplyKey, now: Instant) -> Result<SupplyPermit<'_>, SupplyVerdict> {
         self.with_entry(key, now, |entry| {
             if let Some(until) = entry.blocked_until {
                 return Err(SupplyVerdict::Blocked {
@@ -412,7 +434,7 @@ impl SupplyGuard {
             entry.pending += 1;
             Ok(SupplyPermit {
                 guard: self,
-                key,
+                key: key.clone(),
                 settled: false,
             })
         })
@@ -420,15 +442,21 @@ impl SupplyGuard {
 
     /// The target refused a credential that had passed the check at supply (in a session or in
     /// the cleanup after it): one more refusal of the account, without a permit.
-    pub fn refused_by_target(&self, user: uuid::Uuid, target: uuid::Uuid) {
+    pub fn refused_by_target(&self, user: uuid::Uuid, target: uuid::Uuid, account: &str) {
+        let now = Instant::now();
         self.settle_at(
-            (user, target),
-            Instant::now(),
+            &SupplyKey::UserTarget(user, target),
+            now,
+            Settled::CountedWithoutPermit,
+        );
+        self.settle_at(
+            &SupplyKey::account(target, account),
+            now,
             Settled::CountedWithoutPermit,
         );
     }
 
-    fn settle_at(&self, key: (uuid::Uuid, uuid::Uuid), now: Instant, outcome: Settled) {
+    fn settle_at(&self, key: &SupplyKey, now: Instant, outcome: Settled) {
         self.with_entry(key, now, |entry| {
             if outcome != Settled::CountedWithoutPermit {
                 entry.pending = entry.pending.saturating_sub(1);
@@ -459,14 +487,14 @@ enum Settled {
 #[must_use]
 pub struct SupplyPermit<'a> {
     guard: &'a SupplyGuard,
-    key: (uuid::Uuid, uuid::Uuid),
+    key: SupplyKey,
     settled: bool,
 }
 
 impl SupplyPermit<'_> {
     fn settle(mut self, outcome: Settled) {
         self.settled = true;
-        self.guard.settle_at(self.key, Instant::now(), outcome);
+        self.guard.settle_at(&self.key, Instant::now(), outcome);
     }
 
     /// The target accepted the login (or answered without refusing it): the place goes back.
@@ -493,11 +521,68 @@ impl SupplyPermit<'_> {
     }
 }
 
+/// The places of a supply in both budgets: the user's and, once the account is known, the
+/// account's. Settled together, one way.
+#[must_use]
+pub struct SupplyPermits<'a> {
+    user: SupplyPermit<'a>,
+    account: Option<SupplyPermit<'a>>,
+}
+
+impl<'a> SupplyPermits<'a> {
+    pub const fn new(user: SupplyPermit<'a>) -> Self {
+        Self {
+            user,
+            account: None,
+        }
+    }
+
+    /// Takes the place in the budget of the Windows account the supply is for. On refusal the
+    /// places held so far are given back with `self`.
+    pub fn with_account(
+        mut self,
+        guard: &'a SupplyGuard,
+        target: uuid::Uuid,
+        account: &str,
+    ) -> Result<Self, SupplyVerdict> {
+        self.account = Some(guard.check_account(target, account)?);
+        Ok(self)
+    }
+
+    pub fn accepted(self) {
+        self.user.accepted();
+        if let Some(account) = self.account {
+            account.accepted();
+        }
+    }
+
+    pub fn refused(self) {
+        self.user.refused();
+        if let Some(account) = self.account {
+            account.refused();
+        }
+    }
+
+    pub fn timed_out(self) {
+        self.user.timed_out();
+        if let Some(account) = self.account {
+            account.timed_out();
+        }
+    }
+
+    pub fn not_sent(self) {
+        self.user.not_sent();
+        if let Some(account) = self.account {
+            account.not_sent();
+        }
+    }
+}
+
 impl Drop for SupplyPermit<'_> {
     fn drop(&mut self) {
         if !self.settled {
             self.guard
-                .settle_at(self.key, Instant::now(), Settled::Refunded);
+                .settle_at(&self.key, Instant::now(), Settled::Refunded);
         }
     }
 }
@@ -773,8 +858,8 @@ mod tests {
         );
     }
 
-    fn pair(user: u128, target: u128) -> (uuid::Uuid, uuid::Uuid) {
-        (uuid::Uuid::from_u128(user), uuid::Uuid::from_u128(target))
+    fn pair(user: u128, target: u128) -> SupplyKey {
+        SupplyKey::UserTarget(uuid::Uuid::from_u128(user), uuid::Uuid::from_u128(target))
     }
 
     #[test]
@@ -782,21 +867,21 @@ mod tests {
         let guard = SupplyGuard::default();
         let start = Instant::now();
         for _ in 0..SUPPLIES_PER_WINDOW {
-            assert!(guard.check_at(pair(1, 1), start).is_ok());
+            assert!(guard.check_at(&pair(1, 1), start).is_ok());
         }
         assert!(matches!(
-            guard.check_at(pair(1, 1), start),
+            guard.check_at(&pair(1, 1), start),
             Err(SupplyVerdict::RateLimited { .. })
         ));
         // another user and another target have their own count
-        assert!(guard.check_at(pair(2, 1), start).is_ok());
-        assert!(guard.check_at(pair(1, 2), start).is_ok());
-        assert!(guard.check_at(pair(1, 1), start + SUPPLY_WINDOW).is_ok());
+        assert!(guard.check_at(&pair(2, 1), start).is_ok());
+        assert!(guard.check_at(&pair(1, 2), start).is_ok());
+        assert!(guard.check_at(&pair(1, 1), start + SUPPLY_WINDOW).is_ok());
     }
 
     /// A refusal by the target without a permit in between, at a chosen time.
-    fn refused_at(guard: &SupplyGuard, key: (uuid::Uuid, uuid::Uuid), now: Instant) {
-        guard.settle_at(key, now, Settled::Counted);
+    fn refused_at(guard: &SupplyGuard, key: SupplyKey, now: Instant) {
+        guard.settle_at(&key, now, Settled::Counted);
     }
 
     #[test]
@@ -807,19 +892,19 @@ mod tests {
         refused_at(&guard, pair(1, 1), start + Duration::from_secs(60));
         assert!(
             guard
-                .check_at(pair(1, 1), start + Duration::from_secs(61))
+                .check_at(&pair(1, 1), start + Duration::from_secs(61))
                 .is_ok()
         );
         let third = start + Duration::from_secs(120);
         refused_at(&guard, pair(1, 1), third);
         assert!(matches!(
-            guard.check_at(pair(1, 1), third + Duration::from_secs(1)),
+            guard.check_at(&pair(1, 1), third + Duration::from_secs(1)),
             Err(SupplyVerdict::Blocked { .. })
         ));
         // not for another user or target
-        assert!(guard.check_at(pair(2, 1), third).is_ok());
-        assert!(guard.check_at(pair(1, 2), third).is_ok());
-        assert!(guard.check_at(pair(1, 1), third + SUPPLY_BLOCK).is_ok());
+        assert!(guard.check_at(&pair(2, 1), third).is_ok());
+        assert!(guard.check_at(&pair(1, 2), third).is_ok());
+        assert!(guard.check_at(&pair(1, 1), third + SUPPLY_BLOCK).is_ok());
     }
 
     #[test]
@@ -831,7 +916,7 @@ mod tests {
         refused_at(&guard, pair(1, 1), start + Duration::from_secs(800));
         assert!(
             guard
-                .check_at(pair(1, 1), start + Duration::from_secs(801))
+                .check_at(&pair(1, 1), start + Duration::from_secs(801))
                 .is_ok()
         );
     }
@@ -841,17 +926,17 @@ mod tests {
         let guard = SupplyGuard::default();
         let now = Instant::now();
         let permits: Vec<_> = (0..REFUSALS_BEFORE_BLOCK)
-            .map(|_| guard.check_at(pair(1, 1), now).unwrap())
+            .map(|_| guard.check_at(&pair(1, 1), now).unwrap())
             .collect();
         assert!(matches!(
-            guard.check_at(pair(1, 1), now),
+            guard.check_at(&pair(1, 1), now),
             Err(SupplyVerdict::Busy { .. })
         ));
         // another pair is not held up
-        assert!(guard.check_at(pair(1, 2), now).is_ok());
+        assert!(guard.check_at(&pair(1, 2), now).is_ok());
         drop(permits);
         // dropped unsettled: the places are back
-        assert!(guard.check_at(pair(1, 1), now).is_ok());
+        assert!(guard.check_at(&pair(1, 1), now).is_ok());
     }
 
     #[test]
@@ -886,6 +971,72 @@ mod tests {
             guard.check(user, target),
             Err(SupplyVerdict::Blocked { .. })
         ));
+    }
+
+    #[test]
+    fn the_account_budget_is_shared_by_users_and_ignores_case() {
+        let guard = SupplyGuard::default();
+        let target = uuid::Uuid::from_u128(1);
+        // three different users each refused once for the same account: the account is blocked
+        for user in 1..=REFUSALS_BEFORE_BLOCK as u128 {
+            let permit = guard.check(uuid::Uuid::from_u128(user), target).unwrap();
+            let permits = SupplyPermits::new(permit)
+                .with_account(&guard, target, if user == 2 { "ADMIN" } else { "admin" })
+                .unwrap();
+            permits.refused();
+        }
+        // a fourth user is still under their own budget, but the account is spent
+        let fourth = guard.check(uuid::Uuid::from_u128(4), target).unwrap();
+        assert!(matches!(
+            SupplyPermits::new(fourth).with_account(&guard, target, "Admin"),
+            Err(SupplyVerdict::Blocked { .. })
+        ));
+        // another account on the target, and the same account on another target, are free
+        let fifth = guard.check(uuid::Uuid::from_u128(5), target).unwrap();
+        assert!(
+            SupplyPermits::new(fifth)
+                .with_account(&guard, target, "other")
+                .is_ok()
+        );
+        assert!(
+            guard
+                .check_account(uuid::Uuid::from_u128(2), "admin")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_refusal_in_a_session_counts_against_the_user_and_the_account() {
+        let guard = SupplyGuard::default();
+        let target = uuid::Uuid::from_u128(1);
+        for user in 1..=REFUSALS_BEFORE_BLOCK as u128 {
+            guard.refused_by_target(uuid::Uuid::from_u128(user), target, "Admin");
+        }
+        assert!(matches!(
+            guard.check_account(target, "admin"),
+            Err(SupplyVerdict::Blocked { .. })
+        ));
+    }
+
+    #[test]
+    fn a_refused_account_check_gives_back_the_users_place() {
+        let guard = SupplyGuard::default();
+        let target = uuid::Uuid::from_u128(1);
+        let held: Vec<_> = (0..REFUSALS_BEFORE_BLOCK)
+            .map(|_| guard.check_account(target, "a").unwrap())
+            .collect();
+        let user = uuid::Uuid::from_u128(9);
+        let first = guard.check(user, target).unwrap();
+        assert!(
+            SupplyPermits::new(first)
+                .with_account(&guard, target, "a")
+                .is_err()
+        );
+        // the user's place is back: all places of the user are free
+        let again: Vec<_> = (0..REFUSALS_BEFORE_BLOCK)
+            .map(|_| guard.check(user, target).unwrap())
+            .collect();
+        drop((held, again));
     }
 
     /// Ten wrong supplies at once reach the target at most [`REFUSALS_BEFORE_BLOCK`] times,
