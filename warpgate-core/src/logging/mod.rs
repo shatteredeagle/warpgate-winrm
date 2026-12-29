@@ -12,6 +12,9 @@ mod socket;
 mod values;
 mod winrm_events;
 
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use audit_queue::test_hooks;
 pub use audit_queue::{
     audit_requests_refused, audit_rows_lost, drain_database_logger, flush_database_logger,
     install_database_logger, wait_for_audit_room,

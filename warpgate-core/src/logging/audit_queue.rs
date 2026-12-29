@@ -316,6 +316,63 @@ pub async fn flush_database_logger(database: &DatabaseConnection) -> Result<(), 
     Ok(())
 }
 
+/// Test hook for other crates (feature `test-hooks`, off in releases): holds the queue full so
+/// that a test can see a request refused at the audit gate. Nothing here is used outside tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod test_hooks {
+    use super::*;
+
+    /// The queue is process-wide, so users of the hook take turns
+    static TURN: StdMutex<()> = StdMutex::new(());
+
+    /// The queue is full and has a writer marker (so the bound applies), until this is dropped.
+    pub struct FullQueue {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    pub fn fill_audit_queue() -> FullQueue {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        QUEUE.writer_installed.store(true, Ordering::SeqCst);
+        let mut state = QUEUE.lock();
+        state.entries.clear();
+        while state.entries.len() < QUEUE_BOUND {
+            state.entries.push_back(filler());
+        }
+        FullQueue { _turn: turn }
+    }
+
+    /// Takes one entry out, as the writer does when it stores one: room for one request.
+    pub fn free_one_audit_slot(_full: &FullQueue) {
+        QUEUE.take();
+        QUEUE.done();
+    }
+
+    impl Drop for FullQueue {
+        fn drop(&mut self) {
+            QUEUE.lock().entries.clear();
+            QUEUE.writer_installed.store(false, Ordering::SeqCst);
+            QUEUE.room.notify_waiters();
+        }
+    }
+
+    fn filler() -> LogEntry::ActiveModel {
+        use sea_orm::ActiveValue::Set;
+        LogEntry::ActiveModel {
+            id: Set(uuid::Uuid::new_v4()),
+            text: Set("filler".to_owned()),
+            target: Set("audit".to_owned()),
+            values: Set(sea_orm::JsonValue::default()),
+            session_id: Set(None),
+            username: Set(None),
+            related_users: Set(None),
+            related_access_roles: Set(None),
+            related_admin_roles: Set(None),
+            timestamp: Set(time::OffsetDateTime::now_utc()),
+        }
+    }
+}
+
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use std::sync::atomic::AtomicU32;

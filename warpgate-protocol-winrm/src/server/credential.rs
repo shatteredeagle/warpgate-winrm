@@ -826,7 +826,7 @@ impl ConnectionState {
         }
 
         // The row first: a credential that cannot be audited is not taken
-        if !warpgate_core::logging::wait_for_audit_room(AUDIT_ROOM_WAIT).await {
+        if super::response::audit_gate(AUDIT_ROOM_WAIT).await.is_err() {
             warn!(
                 "The audit queue is full, a credential supply is refused until the database catches up"
             );

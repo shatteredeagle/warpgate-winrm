@@ -123,6 +123,18 @@ pub(super) fn audit_backlog_response() -> Response<ResponseBody> {
     response
 }
 
+/// The one place that decides whether a request that must be audited before it is forwarded is
+/// let in: it waits up to `max` for room in the audit queue and, when there is none, answers
+/// with [`audit_backlog_response`]. `handle_inner` (WS-Man requests) and the credential supply
+/// both ask it before they do anything else for the request.
+pub(super) async fn audit_gate(max: std::time::Duration) -> Result<(), Response<ResponseBody>> {
+    if warpgate_core::logging::wait_for_audit_room(max).await {
+        Ok(())
+    } else {
+        Err(audit_backlog_response())
+    }
+}
+
 pub(super) fn refusal_response_for(refusal: Refusal) -> Response<ResponseBody> {
     match refusal {
         Refusal::Unauthorized | Refusal::Rejected(_) => challenge(),
@@ -263,6 +275,114 @@ mod tests {
             response.headers().get(CONNECTION).map(|v| v.as_bytes()),
             Some(&b"close"[..])
         );
+    }
+
+    #[tokio::test]
+    async fn the_audit_gate_refuses_while_the_queue_is_full_and_lets_in_when_there_is_room() {
+        use std::time::Duration;
+
+        use warpgate_core::logging::{audit_requests_refused, test_hooks};
+
+        let queue = test_hooks::fill_audit_queue();
+        let refused_before = audit_requests_refused();
+        let response = audit_gate(Duration::from_millis(20))
+            .await
+            .expect_err("a full queue must refuse");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::RETRY_AFTER)
+                .map(|v| v.as_bytes()),
+            Some(&b"5"[..])
+        );
+        assert_eq!(
+            response.headers().get(CONNECTION).map(|v| v.as_bytes()),
+            Some(&b"close"[..])
+        );
+        assert_eq!(audit_requests_refused(), refused_before + 1);
+
+        // a request waiting at the gate is let in when the writer frees a slot
+        let waiting = tokio::spawn(audit_gate(Duration::from_secs(30)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        test_hooks::free_one_audit_slot(&queue);
+        waiting
+            .await
+            .unwrap()
+            .expect("room was made, the request is let in");
+
+        // released: requests are let in again
+        drop(queue);
+        audit_gate(Duration::ZERO)
+            .await
+            .expect("an empty queue lets requests in");
+    }
+
+    /// Source-level check, NOT a behavioural one: the real handler (`handle_inner`) needs an
+    /// authenticated connection over a database-backed `Services`, which no winrm test builds.
+    /// So the test above proves the gate, and this one proves that both refusal points go through
+    /// it, that nothing else asks the queue directly, and that in `handle_inner` the gate
+    /// comes before the request is audited and forwarded.
+    #[test]
+    fn both_refusal_points_go_through_the_audit_gate_before_anything_is_forwarded() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server");
+        let read = |name: &str| std::fs::read_to_string(format!("{dir}/{name}")).unwrap();
+        let strip = |source: &str| {
+            source
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let request = strip(&read("request.rs"));
+        let credential = strip(&read("credential.rs"));
+
+        // handle_inner: gate present, before audit_request and the forward
+        let body_start = request.find("async fn handle_inner").unwrap();
+        let body = &request[body_start..];
+        let gate = body
+            .find("audit_gate(AUDIT_ROOM_WAIT)")
+            .expect("handle_inner asks the gate");
+        let audited = body.find("audit_request(").expect("handle_inner audits");
+        assert!(
+            gate < audited,
+            "the gate must come before the request is audited"
+        );
+        for forward in [
+            "forward_detached(",
+            "connect_upstream(",
+            "UpstreamClient::connect",
+        ] {
+            if let Some(at) = body.find(forward) {
+                assert!(gate < at, "the gate must come before `{forward}`");
+            }
+        }
+        // the refusal is returned (`?`), not only logged
+        let after = &body[gate..audited];
+        assert!(
+            after.contains("?;") || after.contains("return Err"),
+            "the gate result must be propagated"
+        );
+
+        // credential supply: gate present, and before the credential is put in the vault
+        let supply = credential.find("async fn supply(").unwrap();
+        let gate = credential[supply..]
+            .find("audit_gate(AUDIT_ROOM_WAIT)")
+            .expect("the supply asks the gate");
+        let stored = credential[supply..].find("put_for_account(").unwrap();
+        assert!(
+            gate < stored,
+            "the gate must come before the credential is stored"
+        );
+
+        // nothing in the server asks the queue directly (that would skip the 503 answer)
+        for name in ["request.rs", "credential.rs"] {
+            assert!(
+                !strip(&read(name)).contains("wait_for_audit_room"),
+                "{name} must go through audit_gate"
+            );
+        }
     }
 
     #[test]

@@ -32,9 +32,9 @@ use super::relay::{ClientTimers, HOLD_DEADLINE, MAX_HELD, Prepared, prepare_boun
 use super::respond;
 use super::response::{
     AbortConnection, BASIC_ON_PLAIN_HTTP, BODY_NOT_SEALABLE, ConnectionAborted, FinishResponse,
-    PLAIN_NEEDS_SEALING, ResponseBody, audit_backlog_response, challenge, empty_body,
-    fault_response, plain, plain_close, plain_status, refusal_response, refusal_response_for,
-    respond, sealed_response, session_ended,
+    PLAIN_NEEDS_SEALING, ResponseBody, audit_gate, challenge, empty_body, fault_response, plain,
+    plain_close, plain_status, refusal_response, refusal_response_for, respond, sealed_response,
+    session_ended,
 };
 use super::route::check_route;
 use crate::audit::{HttpMeta, ParsedRequest, Refusal as AuditRefusal, RefusalKind, RequestInfo};
@@ -962,13 +962,12 @@ impl ConnectionState {
         // A request is audited before it is forwarded, and its row waits in a bounded queue
         // for the database: when the queue stays full the request is refused rather than
         // let in with a row that exists only in memory.
-        if !warpgate_core::logging::wait_for_audit_room(AUDIT_ROOM_WAIT).await {
+        audit_gate(AUDIT_ROOM_WAIT).await.inspect_err(|_| {
             error!(
                 username = %connection.username,
                 "The audit queue is full, a WinRM request is refused until the database catches up"
             );
-            return Err(audit_backlog_response());
-        }
+        })?;
 
         // Audit first: what cannot be audited, or names someone else's shell,
         // is not forwarded and the target is not even dialled for it.

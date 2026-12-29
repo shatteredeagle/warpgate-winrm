@@ -66,3 +66,5 @@ tempfile = "3"
 postgres = ["sea-orm/sqlx-postgres", "warpgate-db-entities/postgres"]
 mysql = ["sea-orm/sqlx-mysql", "warpgate-db-entities/mysql"]
 sqlite = ["sea-orm/sqlx-sqlite", "warpgate-db-entities/sqlite"]
+# Hooks for other crates' tests (hold the audit queue full); never on in a release build
+test-hooks = []
