@@ -1,4 +1,8 @@
-mod database;
+mod audit_queue;
+// Upstream's own writer; the fork stores through `audit_queue` (bounded, fail-closed), so
+// its queue is only written by tests
+#[allow(dead_code)]
+pub mod database;
 mod escape;
 mod events;
 mod json_console;
@@ -8,10 +12,11 @@ mod socket;
 mod values;
 mod winrm_events;
 
-pub use database::{
+pub use audit_queue::{
     audit_requests_refused, audit_rows_lost, drain_database_logger, flush_database_logger,
-    format_related_ids, install_database_logger, make_database_logger_layer, wait_for_audit_room,
+    install_database_logger, wait_for_audit_room,
 };
+pub use database::{format_related_ids, make_database_logger_layer};
 pub use escape::escape_control_chars;
 pub use events::{
     AuditEvent, CredentialChange, CredentialChangedVia, KubernetesAuditSubject, SessionApprovalStep,
