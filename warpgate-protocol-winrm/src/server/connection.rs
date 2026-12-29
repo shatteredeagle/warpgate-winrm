@@ -279,6 +279,17 @@ pub(super) struct Authenticated {
     pub(super) upstream_options: Option<TargetWinRmOptions>,
 }
 
+impl Authenticated {
+    /// The correlated session this connection belongs to, for the end that a failed re-check
+    /// of its login causes.
+    pub(super) fn session_ref(&self) -> super::login::SessionRef {
+        super::login::SessionRef {
+            end: self.session_end.clone(),
+            id: warpgate_common::UserSessionId(self.session.observer.shared().subject().session_id),
+        }
+    }
+}
+
 /// Basic is sent with every request and must stay the same; a GSS login
 /// belongs to the connection, and its context seals what passes over it.
 pub(super) enum Credentials {

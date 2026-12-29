@@ -1367,6 +1367,99 @@ mod join_tests {
         assert!(check("10.1.2.3", "t1cket", fixture.user.id).await.is_err());
     }
 
+    /// Each way a login in use can stop being allowed is a definite refusal (which ends the
+    /// session); a database that does not answer is not (it ends nothing).
+    #[tokio::test]
+    async fn every_recheck_failure_is_definite_except_a_database_that_does_not_answer() {
+        use sea_orm::{EntityTrait, IntoActiveModel};
+
+        fn invalid<T: std::fmt::Debug>(result: Result<(), T>) {
+            assert!(
+                matches!(
+                    format!("{result:?}").as_str(),
+                    text if text.starts_with("Err(Invalid(")
+                ),
+                "{result:?}"
+            );
+        }
+        let fixture = fixture(false).await;
+        let credential = e::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(fixture.user.id),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password("pw")),
+        }
+        .insert(&fixture.db)
+        .await
+        .unwrap();
+        let ticket_check = |ip: &str| {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            let fixture = &fixture;
+            async move {
+                check_ticket_login(
+                    &fixture.db,
+                    &fixture.login_protection,
+                    &warpgate_common::PostQuantumPolicy::default(),
+                    ip,
+                    fixture.user.id,
+                    &Secret::new("t1cket".to_owned()),
+                )
+                .await
+            }
+        };
+        // the user is locked by login protection
+        for n in 0..50 {
+            fixture
+                .login_protection
+                .note_failed_login(
+                    format!("198.51.100.{n}").parse().unwrap(),
+                    "alice",
+                    PROTOCOL_NAME,
+                    "password",
+                )
+                .await;
+        }
+        let locked = fixture
+            .login_protection
+            .check_user_locked("alice")
+            .await
+            .unwrap()
+            .is_some();
+        assert!(locked, "fifty failed attempts lock the account");
+        invalid(recheck(&fixture, "pw", "192.0.2.1").await);
+        invalid(ticket_check("192.0.2.1").await);
+        fixture.login_protection.unlock_user("alice").await.unwrap();
+
+        // the password is changed
+        let mut changed = credential.into_active_model();
+        changed.argon_hash = Set(warpgate_common::helpers::hash::hash_password("new"));
+        changed.update(&fixture.db).await.unwrap();
+        invalid(recheck(&fixture, "pw", "192.0.2.1").await);
+
+        // the ticket expired
+        let mut expired = e::Ticket::Entity::find()
+            .one(&fixture.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        expired.expiry = Set(Some(
+            time::OffsetDateTime::now_utc() - time::Duration::minutes(1),
+        ));
+        expired.update(&fixture.db).await.unwrap();
+        invalid(ticket_check("192.0.2.1").await);
+
+        // the database goes away: not a refusal
+        fixture.db.clone().close().await.unwrap();
+        assert!(matches!(
+            recheck(&fixture, "new", "192.0.2.1").await,
+            Err(RecheckFailure::Unavailable(_))
+        ));
+        assert!(matches!(
+            ticket_check("192.0.2.1").await,
+            Err(RecheckFailure::Unavailable(_))
+        ));
+    }
+
     #[tokio::test]
     async fn the_identity_goes_to_one_of_the_two_paths() {
         let fixture = fixture(false).await;

@@ -909,16 +909,27 @@ impl ConnectionState {
         }
         if let Credentials::Gss(gss) = &connection.credentials {
             let gss = gss.clone();
-            if let Err(refused) = self.revalidate_connection(&gss, connection.user_id).await {
+            let session_ref = connection.session_ref();
+            if let Err(refused) = self
+                .revalidate_connection(&gss, connection.user_id, &session_ref)
+                .await
+            {
                 // answered before the body was read: see the drain after a refused login
                 drain_unread(body, &parts.headers).await;
                 return Err(refused);
             }
         }
         let user_id = connection.user_id;
+        let session_ref = connection.session_ref();
         if let Credentials::Basic { header, validated } = &mut connection.credentials {
             if let Err(refused) = self
-                .revalidate_basic(user_id, header, validated, route.target_name.as_deref())
+                .revalidate_basic(
+                    user_id,
+                    header,
+                    validated,
+                    route.target_name.as_deref(),
+                    &session_ref,
+                )
                 .await
             {
                 // answered before the body was read: see the drain after a refused login

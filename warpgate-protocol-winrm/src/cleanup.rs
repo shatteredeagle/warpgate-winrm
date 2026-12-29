@@ -391,6 +391,10 @@ pub enum CleanupTrigger {
     /// The session ended because its audit stopped working. Governed by the same
     /// setting as a kill; the audit row names the real cause.
     AuditFailed,
+    /// A login of the session was looked up again and is no longer allowed (locked user,
+    /// address ranges, ticket gone, password changed). Cleaned up whatever the setting "cleanup on
+    /// kill" says: the shells of a login that is not allowed any more are not left running.
+    LoginRevoked,
     /// The session ended by itself: idle for good, or `session_max_age`.
     Expiry,
     /// The node that owned the session was stopping. Its shells were claimed
@@ -413,6 +417,7 @@ pub(crate) fn trigger_of_end(end: &SessionEnd, ending: bool) -> CleanupTrigger {
         Some(EndReason::NodeLost) => CleanupTrigger::NodeLost,
         Some(EndReason::RecordingFailed) => CleanupTrigger::RecordingFailed,
         Some(EndReason::AuditFailed) => CleanupTrigger::AuditFailed,
+        Some(EndReason::LoginRevoked) => CleanupTrigger::LoginRevoked,
         _ if ending => CleanupTrigger::Expiry,
         _ => CleanupTrigger::Kill,
     }
@@ -756,8 +761,17 @@ impl CleanupTrigger {
     pub const fn is_from_outside(self) -> bool {
         matches!(
             self,
-            Self::Kill | Self::NodeLost | Self::RecordingFailed | Self::AuditFailed
+            Self::Kill
+                | Self::NodeLost
+                | Self::RecordingFailed
+                | Self::AuditFailed
+                | Self::LoginRevoked
         )
+    }
+
+    /// Whether the shells are closed whatever the setting "cleanup on kill" says.
+    pub const fn ignores_cleanup_setting(self) -> bool {
+        matches!(self, Self::LoginRevoked)
     }
 
     /// Why the credential of the user's session is wiped when this ended it.
@@ -766,7 +780,7 @@ impl CleanupTrigger {
             Self::Kill | Self::UserDeleted => WipeReason::AdminKill,
             Self::RecordingFailed => WipeReason::RecordingFailed,
             Self::AuditFailed => WipeReason::AuditFailed,
-            Self::Expiry | Self::Takeover => WipeReason::SessionEnded,
+            Self::Expiry | Self::Takeover | Self::LoginRevoked => WipeReason::SessionEnded,
             Self::Shutdown => WipeReason::NodeStop,
             Self::NodeLost => WipeReason::SessionEnded,
         }
@@ -778,6 +792,7 @@ impl CleanupTrigger {
             Self::Kill => "kill",
             Self::RecordingFailed => "recording_failed",
             Self::AuditFailed => "audit_failed",
+            Self::LoginRevoked => "login_revoked",
             Self::Expiry => "expiry",
             Self::Shutdown => "shutdown",
             Self::NodeLost => "node_lost",
@@ -816,7 +831,7 @@ pub async fn clean_session_rows<Close, Closing>(
     Closing: Future<Output = Vec<CleanupOutcome>>,
 {
     let from_outside = trigger.is_from_outside();
-    if from_outside && !policy.cleanup_on_kill {
+    if from_outside && !policy.cleanup_on_kill && !trigger.ignores_cleanup_setting() {
         return;
     }
     // A killed session's rows are claimed before the wait for a slot, so that no
@@ -1054,6 +1069,7 @@ mod tests {
                 CleanupTrigger::RecordingFailed,
             ),
             (EndReason::AuditFailed, false, CleanupTrigger::AuditFailed),
+            (EndReason::LoginRevoked, false, CleanupTrigger::LoginRevoked),
             (EndReason::Idle, true, CleanupTrigger::Expiry),
         ] {
             assert_eq!(

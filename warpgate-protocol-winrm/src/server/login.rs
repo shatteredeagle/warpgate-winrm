@@ -21,6 +21,7 @@ use crate::correlator::{
     CorrelateError, CorrelationKey, CorrelatorLimits, Denied, JoinRequest, JoinedView,
     RequestCorrelator, correlate,
 };
+use crate::session_handle::{EndReason, SessionEnd};
 
 /// Longest wait for the turn of a Basic re-check.
 const RECHECK_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -41,7 +42,72 @@ pub(super) fn unavailable_retry() -> Response<ResponseBody> {
 /// How long after a re-check that could not be made the next request is refused without trying.
 const RECHECK_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The correlated session a login belongs to: what a failed re-check of the login ends.
+#[derive(Clone)]
+pub(super) struct SessionRef {
+    pub(super) end: SessionEnd,
+    /// The user session the correlated session runs under, which is ended in the database and
+    /// on every node with it
+    pub(super) id: warpgate_common::UserSessionId,
+}
+
+/// What a re-check of a login in use came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Recheck {
+    Valid,
+    /// The login is definitely no longer allowed, for this reason (for the audit log only)
+    Revoked(String),
+    /// The check could not be made (database or hash task did not answer, or it took too long).
+    /// That says nothing about the login: the request is refused for now and nothing ends.
+    Unavailable,
+}
+
+/// Sorts the outcome of a re-check (`None`: it took too long). Only a definite refusal
+/// revokes; an unknown state never ends a session.
+pub(super) fn verdict_of(outcome: Option<Result<(), auth::RecheckFailure>>) -> Recheck {
+    match outcome {
+        Some(Ok(())) => Recheck::Valid,
+        Some(Err(auth::RecheckFailure::Invalid(reason))) => Recheck::Revoked(reason),
+        Some(Err(auth::RecheckFailure::Unavailable(_))) | None => Recheck::Unavailable,
+    }
+}
+
+/// Ends the correlated session for a login that is no longer allowed. True when this call
+/// is the one that named the reason (the session was not ended before).
+pub(super) fn end_for_revoked_login(end: &SessionEnd) -> bool {
+    let mut first = false;
+    end.end_once(EndReason::LoginRevoked, || first = true);
+    first
+}
+
 impl ConnectionState {
+    /// A re-check found that a login of `session` is no longer allowed: the whole correlated
+    /// session ends (every connection, here and on other nodes, and its shells), not just the
+    /// connection that noticed. Locally at once, with the reason named so the shells are
+    /// cleaned up for it; in the database and on the other nodes through the same close an
+    /// administrator's kill uses. Once per session.
+    pub(super) fn end_session_of_revoked_login(&self, session: &SessionRef, reason: &str) {
+        if !end_for_revoked_login(&session.end) {
+            return;
+        }
+        warn!(
+            session = %session.id,
+            reason = %auth::printable(reason),
+            "A login of the session is no longer allowed: the session ends"
+        );
+        let services = self.services.clone();
+        let ids = vec![session.id];
+        tokio::spawn(async move {
+            if let Err(error) = services
+                .close_sessions(warpgate_core::SessionsFilter::Sessions { ids })
+                .await
+            {
+                // the local end stands; other nodes find the end by their own poll
+                warn!(%error, "Could not end the session of a login that is no longer allowed everywhere");
+            }
+        });
+    }
+
     /// The answer to a request on a connection whose login could not be re-checked a moment ago,
     /// without asking the database again.
     pub(super) fn recheck_pause(&self) -> Option<Response<ResponseBody>> {
@@ -68,6 +134,7 @@ impl ConnectionState {
         header: &warpgate_common::Secret<String>,
         validated: &mut std::time::Instant,
         path_target: Option<&str>,
+        session: &SessionRef,
     ) -> Result<(), Response<ResponseBody>> {
         use super::negotiate::REVALIDATE_EVERY;
 
@@ -171,21 +238,26 @@ impl ConnectionState {
         })
         .await;
         drop(turn);
-        let reason = match outcome {
-            Ok(Ok(())) => {
+        let timed_out = outcome.is_err();
+        let reason = match verdict_of(outcome.ok()) {
+            Recheck::Valid => {
                 *validated = std::time::Instant::now();
                 return Ok(());
             }
-            Ok(Err(auth::RecheckFailure::Invalid(reason))) => reason,
+            Recheck::Revoked(reason) => reason,
             // The database or the hash task did not answer: that says nothing about the
-            // password. The request is refused for now and the connection stays, so that the
-            // client's retry is checked again.
-            Ok(Err(auth::RecheckFailure::Unavailable(reason))) => {
-                warn!(%reason, "A Basic login in use could not be checked, the request is refused for now");
-                return Err(self.recheck_unavailable());
-            }
-            Err(_) => {
-                warn!("The check of a Basic login in use took too long, the request is refused");
+            // password. The request is refused for now and the connection (and the session)
+            // stays, so that the client's retry is checked again.
+            Recheck::Unavailable => {
+                if timed_out {
+                    warn!(
+                        "The check of a Basic login in use took too long, the request is refused"
+                    );
+                } else {
+                    warn!(
+                        "A Basic login in use could not be checked, the request is refused for now"
+                    );
+                }
                 return Err(self.recheck_unavailable());
             }
         };
@@ -200,9 +272,10 @@ impl ConnectionState {
         self.audit_login_note(
             self.remote_address.ip(),
             &auth::printable(&username),
-            &reason,
+            &format!("login no longer allowed, the session ends: {reason}"),
         )
         .await;
+        self.end_session_of_revoked_login(session, &reason);
         let mut response = super::response::refusal_response_for(Refusal::Unauthorized);
         response.headers_mut().insert(
             http::header::CONNECTION,
@@ -611,5 +684,60 @@ impl ConnectionState {
     /// Ends this connection when `session_closed` is cancelled.
     fn follow(self: &Arc<Self>, session_closed: CancellationToken) {
         follow_session(session_closed, self.own_closed.clone(), self.done.clone());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::cleanup::{CleanupTrigger, trigger_of_end};
+
+    #[test]
+    fn only_a_definite_refusal_revokes_a_login() {
+        assert_eq!(verdict_of(Some(Ok(()))), Recheck::Valid);
+        assert_eq!(
+            verdict_of(Some(Err(auth::RecheckFailure::Invalid("gone".into())))),
+            Recheck::Revoked("gone".into())
+        );
+        // a database that does not answer, or a check that took too long, is an unknown state
+        assert_eq!(
+            verdict_of(Some(Err(auth::RecheckFailure::Unavailable("db".into())))),
+            Recheck::Unavailable
+        );
+        assert_eq!(verdict_of(None), Recheck::Unavailable);
+    }
+
+    #[test]
+    fn a_revoked_login_ends_the_whole_session_for_its_reason() {
+        let (_handle, end) = crate::session_handle::WinRmSessionHandle::new();
+        // another connection of the session holds the same token
+        let other_connection = end.token().clone();
+        assert!(!other_connection.is_cancelled());
+        assert!(end_for_revoked_login(&end));
+        assert!(other_connection.is_cancelled());
+        assert_eq!(end.reason(), Some(EndReason::LoginRevoked));
+        // the shells are cleaned up for it, whatever the kill setting says
+        let trigger = trigger_of_end(&end, false);
+        assert_eq!(trigger, CleanupTrigger::LoginRevoked);
+        assert!(trigger.ignores_cleanup_setting());
+        // a second connection finding the same thing names nothing new
+        assert!(!end_for_revoked_login(&end));
+    }
+
+    #[test]
+    fn a_session_that_ended_another_way_keeps_its_reason() {
+        let (_handle, end) = crate::session_handle::WinRmSessionHandle::new();
+        end.end(EndReason::AdminKill);
+        assert!(!end_for_revoked_login(&end));
+        assert_eq!(end.reason(), Some(EndReason::AdminKill));
+    }
+
+    #[test]
+    fn an_unknown_state_leaves_the_session_alone() {
+        let (_handle, end) = crate::session_handle::WinRmSessionHandle::new();
+        // the paths for Unavailable never call end_for_revoked_login: the verdict says so
+        assert_eq!(verdict_of(None), Recheck::Unavailable);
+        assert!(!end.is_ended());
     }
 }

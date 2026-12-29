@@ -561,6 +561,7 @@ impl ConnectionState {
 
         if let Phase::Authenticated(connection) = &mut *phase {
             let user_id = connection.user_id;
+            let session_ref = connection.session_ref();
             let Credentials::Basic { header, validated } = &mut connection.credentials else {
                 return Err(error_response(
                     errors::BASIC_REQUIRED,
@@ -586,8 +587,14 @@ impl ConnectionState {
                     },
                 ));
             }
-            self.revalidate_basic(user_id, header, validated, Some(&route.target_name))
-                .await?;
+            self.revalidate_basic(
+                user_id,
+                header,
+                validated,
+                Some(&route.target_name),
+                &session_ref,
+            )
+            .await?;
             return Ok(who_of(connection, route));
         }
 

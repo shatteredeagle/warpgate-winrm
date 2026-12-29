@@ -231,6 +231,54 @@ async fn a_kill_does_nothing_when_the_setting_is_off() {
     assert_eq!(access(&state, who, &guid(1)).await, Ownership::Owner);
 }
 
+/// A login that is no longer allowed ends the session and closes its shells, whatever the
+/// setting "cleanup on kill" says; a kill with the setting off closes nothing.
+#[tokio::test]
+async fn a_revoked_login_closes_the_shells_even_with_cleanup_on_kill_off() {
+    for engine in engines().await {
+        let state = DbState::new(engine.db.clone());
+        let who = owner();
+        let (killed, revoked) = (Uuid::new_v4(), Uuid::new_v4());
+        open(&state, who, &guid(1), killed).await;
+        open(&state, who, &guid(2), revoked).await;
+        let off = policy(false, false);
+
+        let seen = Seen::default();
+        clean(
+            &state,
+            node(),
+            killed,
+            CleanupTrigger::Kill,
+            &off,
+            &seen,
+            &OK,
+        )
+        .await;
+        assert!(seen.closed.lock().unwrap().is_empty(), "{}", engine.name);
+        assert_eq!(rows_left(&engine.db, who).await, 2);
+
+        let seen = Seen::default();
+        clean(
+            &state,
+            node(),
+            revoked,
+            CleanupTrigger::LoginRevoked,
+            &off,
+            &seen,
+            &OK,
+        )
+        .await;
+        assert_eq!(
+            seen.closed.lock().unwrap().as_slice(),
+            [guid(2)],
+            "{}",
+            engine.name
+        );
+        assert_eq!(rows_left(&engine.db, who).await, 1);
+        engine.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn an_idle_end_keeps_the_shells_for_the_next_session() {
     for engine in engines().await {
@@ -893,6 +941,7 @@ mod credential {
             (CleanupTrigger::Expiry, WipeReason::SessionEnded),
             (CleanupTrigger::Shutdown, WipeReason::NodeStop),
             (CleanupTrigger::NodeLost, WipeReason::SessionEnded),
+            (CleanupTrigger::LoginRevoked, WipeReason::SessionEnded),
         ] {
             assert_eq!(trigger.wipe_reason(), reason, "{trigger:?}");
         }

@@ -223,6 +223,7 @@ impl ConnectionState {
         &self,
         gss: &Arc<std::sync::Mutex<GssConnection>>,
         user_id: warpgate_common::UserId,
+        session: &super::login::SessionRef,
     ) -> Result<(), Response<ResponseBody>> {
         let (key, pac, principal) = {
             let Ok(gss) = gss.lock() else {
@@ -254,31 +255,41 @@ impl ConnectionState {
             self.revalidate_login(user_id, &key, &pac, require_pac),
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(RecheckFailure::Unavailable(
-                "the check took too long".to_owned(),
-            ))
-        });
-        match outcome {
-            Ok(()) => {
+        .ok();
+        let timed_out = outcome.is_none();
+        match super::login::verdict_of(outcome) {
+            super::login::Recheck::Valid => {
                 if let Ok(mut gss) = gss.lock() {
                     gss.validated = Instant::now();
                 }
                 Ok(())
             }
             // The database did not answer: that says nothing about the login. The request is
-            // refused for now and the connection stays for the client's retry.
-            Err(RecheckFailure::Unavailable(reason)) => {
-                warn!(%reason, "A Kerberos login in use could not be checked, the request is refused for now");
+            // refused for now and the connection (and the session) stays for the client's retry.
+            super::login::Recheck::Unavailable => {
+                if timed_out {
+                    warn!(
+                        "The check of a Kerberos login in use took too long, the request is refused for now"
+                    );
+                } else {
+                    warn!(
+                        "A Kerberos login in use could not be checked, the request is refused for now"
+                    );
+                }
                 Err(self.recheck_unavailable())
             }
-            Err(RecheckFailure::Invalid(reason)) => {
+            super::login::Recheck::Revoked(reason) => {
                 warn!(
                     %reason,
                     "A Kerberos login that is in use is no longer valid, the request is refused"
                 );
-                self.audit_login_failure(self.remote_address.ip(), &principal, &reason)
-                    .await;
+                self.audit_login_failure(
+                    self.remote_address.ip(),
+                    &principal,
+                    &format!("login no longer allowed, the session ends: {reason}"),
+                )
+                .await;
+                self.end_session_of_revoked_login(session, &reason);
                 Err(plain_close(
                     StatusCode::FORBIDDEN,
                     KERBEROS_UNKNOWN_PRINCIPAL,

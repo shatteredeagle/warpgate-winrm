@@ -20,6 +20,11 @@ pub enum EndReason {
     Shutdown,
     /// The node that owned the session was lost, and its sessions were ended for it
     NodeLost,
+    /// A login of the session was looked up again and is no longer allowed (the user is locked
+    /// or kept out by the address ranges, the ticket expired or was deleted, the password
+    /// changed, the account or the Kerberos credential is gone). The whole session ends, with
+    /// all its connections and its shells.
+    LoginRevoked,
 }
 
 impl fmt::Display for EndReason {
@@ -31,6 +36,7 @@ impl fmt::Display for EndReason {
             Self::Idle => "idle",
             Self::Shutdown => "the node was shutting down",
             Self::NodeLost => "the node that owned the session was lost",
+            Self::LoginRevoked => "a login of the session is no longer allowed",
         })
     }
 }
