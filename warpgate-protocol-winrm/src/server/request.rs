@@ -42,6 +42,7 @@ use crate::client::{self, AuthObserver, UpstreamClient, UpstreamRequest};
 use crate::constants::MAX_REQUEST_BODY_BYTES;
 use crate::correlator::{ObserverCell, ObserverPoisoned, RecordingFailed, WinRmTargetSession};
 use crate::ephemeral::{CredentialCell, CredentialKey, EphemeralVault};
+use crate::pending_receives::PendingReceive;
 use crate::recording::Exchange;
 use crate::state::{ShellAccess, ShellOwner, StatePort};
 
@@ -1091,6 +1092,14 @@ impl ConnectionState {
             return Err(session_ended());
         };
 
+        // A `Receive` waits on the target until a `Disconnect` that is refused on another
+        // connection ends it. It is registered before the target is dialled, which can take
+        // seconds: a refusal in that time must find it.
+        let poll = info
+            .is_receive()
+            .then_some(info.shell_id.as_deref())
+            .flatten()
+            .map(|shell_id| session.receives.register(shell_id));
         // The target as configured now, like the other protocols resolve it for
         // every request: `allow_wmi` applies to the next request, and a changed
         // address, credential, pin or TLS setting to the next connection
@@ -1153,6 +1162,18 @@ impl ConnectionState {
                 }
             }
         }
+        if poll.as_ref().is_some_and(PendingReceive::is_ended) {
+            // the shell was disconnected while the target was dialled: nothing is sent
+            guard.fails(REASON_SHELL_DISCONNECTED);
+            let new_id = uuid::Uuid::new_v4().to_string();
+            let xml = respond::receive_disconnected_fault(fault_relates.as_deref(), &new_id);
+            return Err(soap_fault_answer(
+                &connection.credentials,
+                seal_protocol,
+                fault_mutual.as_deref(),
+                xml,
+            ));
+        }
         // the credential this request is sent with, to be wiped when the target refuses it
         let ask_cell = connection
             .upstream
@@ -1184,13 +1205,6 @@ impl ConnectionState {
             _ => None,
         };
         let creates = info.is_create();
-        // a `Receive` waits on the target until a `Disconnect` that is refused on another
-        // connection ends it
-        let poll = info
-            .is_receive()
-            .then_some(info.shell_id.as_deref())
-            .flatten()
-            .map(|shell_id| session.receives.register(shell_id));
         guard.sending();
         let answer = AnswerRequest {
             session: session.clone(),

@@ -82,6 +82,11 @@ impl PendingReceives {
 }
 
 impl PendingReceive {
+    /// Whether the shell was already disconnected.
+    pub fn is_ended(&self) -> bool {
+        self.ended.is_cancelled()
+    }
+
     /// Completes when the shell was disconnected while this request waits.
     pub async fn ended(&self) {
         self.ended.cancelled().await;
@@ -126,6 +131,15 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_poll_registered_before_the_disconnect_sees_it_when_checked_later() {
+        let polls = PendingReceives::default();
+        let a = polls.register("s");
+        assert!(!a.is_ended());
+        assert_eq!(polls.end_shell("S"), 1);
+        assert!(a.is_ended());
     }
 
     #[test]
