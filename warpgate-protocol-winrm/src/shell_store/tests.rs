@@ -946,7 +946,7 @@ async fn failing_attaches_do_not_hold_up_a_register_or_the_removal() {
 }
 
 #[tokio::test]
-async fn a_full_queue_drops_the_effect_and_counts_it() {
+async fn a_full_queue_drops_a_renewal_and_counts_it() {
     let engine = Engine::sqlite().await;
     let state = DbState::with_timings(
         engine.db.clone(),
@@ -962,13 +962,46 @@ async fn a_full_queue_drops_the_effect_and_counts_it() {
         .unwrap();
     // the writer cannot reach the database
     let held = engine.db.begin().await.unwrap();
-    for n in 0..20 {
-        state.enqueue(who, vec![attach(&guid(1), session(10 + n), None)]);
+    for _ in 0..20 {
+        state.shared.push(Write::Renew {
+            who,
+            shell_id: normalise(&guid(1)),
+        });
     }
     assert!(state.dropped() >= 10, "{}", state.dropped());
     assert!(state.queued() <= 5);
     held.rollback().await.unwrap();
     settle(&state).await;
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_detach_waits_for_room_in_a_full_queue_and_is_applied() {
+    let engine = Engine::sqlite().await;
+    let state = DbState::with_timings(
+        engine.db.clone(),
+        Timings {
+            queue: 4,
+            ..quick()
+        },
+    );
+    let who = owner();
+    let this = session(1);
+    state
+        .persist(who, vec![register(&guid(1), PS, Some(this))])
+        .await
+        .unwrap();
+    // the writer cannot reach the database
+    let held = engine.db.begin().await.unwrap();
+    for n in 0..20 {
+        state.enqueue(who, vec![attach(&guid(1), session(10 + n), None)]);
+    }
+    state.enqueue(who, vec![detach(&guid(1))]);
+    // nothing was dropped on the way: the detach is waiting
+    assert_eq!(state.dropped(), 0);
+    held.rollback().await.unwrap();
+    settle(&state).await;
+    assert!(row(&engine.db, who, &guid(1)).await.unwrap().detached);
     engine.finish().await;
 }
 

@@ -12,9 +12,13 @@
 //!   whole call fails inside the bound the relay gives it. The removal of a
 //!   shell that was not committed ([`StatePort::remove`]) is a statement of its
 //!   own as well: nothing queued can be ahead of either.
-//! - Every other effect may be lost. They go through one bounded FIFO with one
-//!   writer, so request effects are applied in the order they were produced; a
-//!   full queue drops the effect and counts it. `Attach`, `Detach` and the
+//! - Every other effect goes through one bounded FIFO with one writer, so request
+//!   effects are applied in the order they were produced. The refresh of the
+//!   expiry may be lost: a full queue drops it and counts it. An `Attach`, a
+//!   `Detach` and a `Delete` state what the client meant (a shell left disconnected
+//!   must not be cleaned up with its session): on a full queue they wait for room in
+//!   a task of their own, up to [`MAX_WAITING_INTENTS`] of them, and only beyond
+//!   that are they dropped, counted and logged. `Attach`, `Detach` and the
 //!   refresh of the expiry are conditional updates that never insert, so a pair
 //!   of them for different requests commutes.
 //! - `CommandStarted` and `CommandEnded` are not stored: the table has no
@@ -179,7 +183,12 @@ struct Shared {
     queue: mpsc::Sender<Write>,
     queued: AtomicUsize,
     dropped: AtomicU64,
+    /// Attach, Detach and Delete effects waiting for room in the queue
+    waiting: AtomicUsize,
 }
+
+/// The most effects that state what a client meant that wait for room in a full queue.
+const MAX_WAITING_INTENTS: usize = 1024;
 
 /// The cluster's [`StatePort`]: shells are rows of `winrm_shells`.
 ///
@@ -208,6 +217,7 @@ impl DbState {
             queue,
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
+            waiting: AtomicUsize::new(0),
         });
         tokio::spawn(write_queue(Arc::downgrade(&shared), writes));
         Self { shared }
@@ -589,6 +599,44 @@ impl Shared {
         .await
     }
 
+    /// Hands an effect that states what the client meant (Attach, Detach, Delete) to the
+    /// writer. A full queue does not lose it: it waits for room in a task of its own, and is
+    /// lost (counted, logged) only when [`MAX_WAITING_INTENTS`] others are waiting already.
+    fn push_intent(self: &Arc<Self>, write: Write) {
+        let write = match self.queue.try_send(write) {
+            Ok(()) => {
+                self.queued.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            Err(mpsc::error::TrySendError::Full(write)) => write,
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+            return;
+        };
+        if self.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING_INTENTS {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            let dropped = self.dropped.fetch_add(1, Ordering::SeqCst) + 1;
+            warn!(
+                dropped,
+                "The WinRM shell state queue is full and too many effects wait: a detach, attach or delete is lost"
+            );
+            return;
+        }
+        warn!("The WinRM shell state queue is full: a detach, attach or delete waits for room");
+        let shared = self.clone();
+        runtime.spawn(async move {
+            // counted before the wait, so that a caller that waits for the queue to drain
+            // does not see it empty with this effect still to come
+            shared.queued.fetch_add(1, Ordering::SeqCst);
+            if shared.queue.send(write).await.is_err() {
+                shared.queued.fetch_sub(1, Ordering::SeqCst);
+            }
+            shared.waiting.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
     /// Hands a lossy effect to the writer. Never waits.
     fn push(&self, write: Write) -> bool {
         match self.queue.try_send(write) {
@@ -766,7 +814,7 @@ impl StatePort for DbState {
                         }
                         attached.insert(slot, (now, client_session_id.clone()));
                     }
-                    shared.push(Write::Attach {
+                    shared.push_intent(Write::Attach {
                         who,
                         shell_id: key.1,
                         session: session_id,
@@ -777,14 +825,14 @@ impl StatePort for DbState {
                     // the next request that uses the shell must attach it again
                     let key = Shared::key(who, &shell_id);
                     locked(&shared.attached).retain(|(slot, _), _| *slot != key);
-                    shared.push(Write::Detach {
+                    shared.push_intent(Write::Detach {
                         who,
                         shell_id: normalise(&shell_id),
                     });
                 }
                 ShellEffect::Delete { shell_id } => {
                     shared.forget(&Shared::key(who, &shell_id));
-                    shared.push(Write::Delete {
+                    shared.push_intent(Write::Delete {
                         who,
                         shell_id: normalise(&shell_id),
                         queued: OffsetDateTime::now_utc(),
