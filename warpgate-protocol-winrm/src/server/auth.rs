@@ -81,6 +81,11 @@ pub enum Presented {
         secret: Secret<String>,
         /// Target named in the URL, if any; must match the ticket's.
         target_name: Option<String>,
+        /// What the same credentials mean as a password login, when the ticket was only read
+        /// from the password field: tried when no ticket matches, so that a password that
+        /// happens to start with `ticket-` still logs in, and the miss is not counted as a
+        /// failed ticket.
+        fallback: Option<Box<Self>>,
     },
     /// A client authenticated by a Kerberos ticket; the Warpgate user has
     /// already been resolved from the principal.
@@ -106,7 +111,9 @@ pub enum SelectionError {
 /// RFC 7617 ends the user at the first colon and lets the password contain
 /// more, so the split is:
 ///
-/// - `ticket-<secret>` as the user, or as the password with any user: a ticket.
+/// - `ticket-<secret>` as the user, or as the password with any user: a ticket. A password
+///   that starts with `ticket-` and goes on with a colon is `target:password`, not a ticket; one
+///   that does not is a ticket first and a password when no ticket matches.
 /// - `user#target:password`: target in the user (Warpgate's other `#` form).
 /// - target in the path `/<target>/wsman`: `user:password`.
 /// - neither: `user:target:password`, the target ends at the next colon (target
@@ -120,16 +127,35 @@ pub fn interpret(
         .split_once(':')
         .ok_or(SelectionError::Malformed)?;
 
-    let ticket_secret = user
+    let user_ticket = user.strip_prefix(TICKET_SELECTOR_PREFIX);
+    // A colon after the prefix makes it `target:password` of the `user:target:password` form
+    // (a ticket secret has none)
+    let password_ticket = rest
         .strip_prefix(TICKET_SELECTOR_PREFIX)
-        .or_else(|| rest.strip_prefix(TICKET_SELECTOR_PREFIX));
-    if let Some(secret) = ticket_secret {
+        .filter(|secret| !secret.contains(':'));
+    if let Some(secret) = user_ticket.or(password_ticket) {
+        let fallback = if user_ticket.is_none() {
+            interpret_password(user, rest, path_target)
+                .ok()
+                .map(Box::new)
+        } else {
+            None
+        };
         return Ok(Presented::Ticket {
             secret: Secret::new(secret.to_owned()),
             target_name: path_target.map(str::to_owned),
+            fallback,
         });
     }
+    interpret_password(user, rest, path_target)
+}
 
+/// The password reading of `user` and everything after the first colon.
+fn interpret_password(
+    user: &str,
+    rest: &str,
+    path_target: Option<&str>,
+) -> Result<Presented, SelectionError> {
     let (selector_user, password, target_name) = if user.contains('#') {
         let AuthSelector::User {
             username,
@@ -369,7 +395,7 @@ fn emit_authentication_failed(
     AuditEvent::UserAuthenticationFailed {
         session_id,
         client_ip: Some(client_ip),
-        username: username.to_owned(),
+        username: printable(username),
         credentials: credentials.to_owned(),
         reason: reason.to_owned(),
         user_id: None,
@@ -399,6 +425,7 @@ pub async fn identify(
         Presented::Ticket {
             secret,
             target_name,
+            fallback,
         } => {
             let policy = services
                 .post_quantum_policy()
@@ -415,6 +442,18 @@ pub async fn identify(
             .await
             .map_err(|error| internal_or_refused(&error))?;
             let Some(ticket) = ticket else {
+                if let Some(password_login) = fallback {
+                    // not a ticket after all: the credentials are a password login, which
+                    // counts its own failure
+                    return Box::pin(identify(
+                        services,
+                        session_id,
+                        client_ip,
+                        *password_login,
+                        joining,
+                    ))
+                    .await;
+                }
                 services
                     .login_protection
                     .note_failed_login(client_ip, "", PROTOCOL_NAME, "ticket")
@@ -537,16 +576,13 @@ async fn identify_login(
                     return Err(Refusal::Rejected(login_refused_reason(cause)));
                 }
                 Err(error) => {
-                    // Unknown user, no usable policy: indistinguishable from a bad password
+                    // Unknown user, no usable policy: indistinguishable from a bad password.
+                    // Audited by the caller (cut and escaped, under the per-address cap), not
+                    // here: the name is whatever the client wrote.
                     debug!(%error, "Could not start authentication");
-                    emit_authentication_failed(
-                        session_id,
-                        client_ip,
-                        username,
-                        label,
+                    return Err(Refusal::Rejected(
                         "unknown user or no usable credential policy",
-                    );
-                    return Err(Refusal::Unauthorized);
+                    ));
                 }
             };
 
@@ -661,7 +697,6 @@ pub async fn check_basic_login<P>(
     login_protection: &warpgate_core::login_protection::LoginProtectionService,
     remote_ip: IpAddr,
     user_id: UserId,
-    username: &str,
     password: Secret<String>,
 ) -> Result<(), RecheckFailure>
 where
@@ -684,7 +719,10 @@ where
     // The hash is slow on purpose: it runs on a thread of its own so that the runtime's
     // workers keep serving other requests.
     let provider = Arc::clone(config_provider);
-    let name = username.to_owned();
+    // The check is made for the account the login is attributed to, under its name now: a name
+    // the header carries that has been taken over by another account (after a rename) must not
+    // vouch for this one.
+    let name = user.username.clone();
     let handle = tokio::runtime::Handle::current();
     let matched = tokio::task::spawn_blocking(move || {
         handle.block_on(async move {
@@ -716,6 +754,43 @@ where
             warn!(%error, "Could not vet the user of a login again");
             Err(RecheckFailure::Unavailable(
                 "the user could not be vetted again".to_owned(),
+            ))
+        }
+    }
+}
+
+/// Whether a login by ticket that is already in use still holds: the ticket exists, has not
+/// expired, its user is the one the connection is attributed to and is not locked or kept out by
+/// the allowed address ranges. Nothing is counted and no use is spent.
+pub async fn check_ticket_login(
+    db: &sea_orm::DatabaseConnection,
+    login_protection: &warpgate_core::login_protection::LoginProtectionService,
+    policy: &warpgate_common::PostQuantumPolicy,
+    remote_ip: IpAddr,
+    user_id: UserId,
+    secret: &Secret<String>,
+) -> Result<(), RecheckFailure> {
+    match validate_ticket(
+        db,
+        login_protection,
+        secret,
+        Some(remote_ip),
+        PROTOCOL_NAME,
+        policy,
+    )
+    .await
+    {
+        Ok(Some(ticket)) if ticket.user_info().id == user_id => Ok(()),
+        Ok(_) => Err(RecheckFailure::Invalid(
+            "the ticket is no longer valid".to_owned(),
+        )),
+        Err(WarpgateError::LoginRefused(cause)) => Err(RecheckFailure::Invalid(
+            login_refused_reason(cause).to_owned(),
+        )),
+        Err(error) => {
+            warn!(%error, "Could not check a ticket in use again");
+            Err(RecheckFailure::Unavailable(
+                "the ticket could not be checked again".to_owned(),
             ))
         }
     }
@@ -854,12 +929,56 @@ mod tests {
     }
 
     #[test]
+    fn target_and_password_that_start_with_ticket_are_not_tickets() {
+        // `target:password` of the `user:target:password` form
+        match interpreted("alice:ticket-prod:pw", None) {
+            Ok(Presented::Password {
+                username,
+                password,
+                target_name,
+            }) => {
+                assert_eq!(username, "alice");
+                assert_eq!(target_name, "ticket-prod");
+                assert_eq!(password.expose_secret(), "pw");
+            }
+            _ => panic!("expected a password login"),
+        }
+        // a password that starts with the prefix: a ticket first, then the password login
+        match interpreted("alice:ticket-abc", Some("web-01")) {
+            Ok(Presented::Ticket {
+                secret, fallback, ..
+            }) => {
+                assert_eq!(secret.expose_secret(), "abc");
+                match fallback.as_deref() {
+                    Some(Presented::Password {
+                        username,
+                        password,
+                        target_name,
+                    }) => {
+                        assert_eq!(username, "alice");
+                        assert_eq!(target_name, "web-01");
+                        assert_eq!(password.expose_secret(), "ticket-abc");
+                    }
+                    _ => panic!("expected the password reading as the fallback"),
+                }
+            }
+            _ => panic!("expected a ticket"),
+        }
+        // the prefix in the user field is only ever a ticket
+        assert!(matches!(
+            interpreted("ticket-abc:x", Some("web-01")),
+            Ok(Presented::Ticket { fallback: None, .. })
+        ));
+    }
+
+    #[test]
     fn tickets_as_user_or_password() {
         for text in ["ticket-s3cret:whatever", "anyone:ticket-s3cret"] {
             match interpreted(text, Some("web-01")) {
                 Ok(Presented::Ticket {
                     secret,
                     target_name,
+                    ..
                 }) => {
                     assert_eq!(secret.expose_secret(), "s3cret");
                     assert_eq!(target_name.as_deref(), Some("web-01"));
@@ -1078,7 +1197,6 @@ mod join_tests {
             &fixture.login_protection,
             ip.parse().unwrap(),
             fixture.user.id,
-            "alice",
             Secret::new(password.to_owned()),
         )
         .await
@@ -1135,6 +1253,118 @@ mod join_tests {
             .await
             .unwrap();
         assert!(recheck(&fixture, "new", "10.1.2.3").await.is_err());
+    }
+
+    /// The password of the header is checked for the account of the connection, not for whoever
+    /// bears that name now.
+    #[tokio::test]
+    async fn a_basic_recheck_is_for_the_account_of_the_login_not_its_old_name() {
+        use sea_orm::{EntityTrait, IntoActiveModel};
+
+        let fixture = fixture(false).await;
+        let credential = e::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(fixture.user.id),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password("pw")),
+        }
+        .insert(&fixture.db)
+        .await
+        .unwrap();
+        assert_eq!(recheck(&fixture, "pw", "192.0.2.1").await, Ok(()));
+
+        // the account is renamed and another one takes the name, with the old password
+        let mut renamed = e::User::Entity::find_by_id(fixture.user.id)
+            .one(&fixture.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        renamed.username = Set("alice-renamed".into());
+        renamed.update(&fixture.db).await.unwrap();
+        let other = UserId(Uuid::new_v4());
+        e::User::ActiveModel {
+            id: Set(other),
+            username: Set("alice".into()),
+            description: Set(String::new()),
+            credential_policy: Set(serde_json::json!({})),
+            rate_limit_bytes_per_second: Set(None),
+            ldap_server_id: Set(None),
+            ldap_object_uuid: Set(None),
+            allowed_ip_ranges: Set(serde_json::Value::Null),
+            ..Default::default()
+        }
+        .insert(&fixture.db)
+        .await
+        .unwrap();
+        e::PasswordCredential::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(other),
+            argon_hash: Set(warpgate_common::helpers::hash::hash_password("pw")),
+        }
+        .insert(&fixture.db)
+        .await
+        .unwrap();
+        // the first account's own password still holds under its new name
+        assert_eq!(recheck(&fixture, "pw", "192.0.2.1").await, Ok(()));
+        // and once it is changed, the other account's password does not carry the old login
+        let mut changed = credential.into_active_model();
+        changed.argon_hash = Set(warpgate_common::helpers::hash::hash_password("new"));
+        changed.update(&fixture.db).await.unwrap();
+        assert!(matches!(
+            recheck(&fixture, "pw", "192.0.2.1").await,
+            Err(RecheckFailure::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_ticket_login_in_use_is_checked_again() {
+        use sea_orm::{EntityTrait, IntoActiveModel};
+
+        let fixture = fixture(false).await;
+        let check = |ip: &str, secret: &str, user: UserId| {
+            let (ip, secret) = (
+                ip.parse::<IpAddr>().unwrap(),
+                Secret::new(secret.to_owned()),
+            );
+            let fixture = &fixture;
+            async move {
+                check_ticket_login(
+                    &fixture.db,
+                    &fixture.login_protection,
+                    &warpgate_common::PostQuantumPolicy::default(),
+                    ip,
+                    user,
+                    &secret,
+                )
+                .await
+            }
+        };
+        assert_eq!(check("192.0.2.1", "t1cket", fixture.user.id).await, Ok(()));
+        // another user's connection is not vouched for by this ticket
+        assert!(
+            check("192.0.2.1", "t1cket", UserId(Uuid::new_v4()))
+                .await
+                .is_err()
+        );
+        // an unknown or deleted ticket
+        assert!(check("192.0.2.1", "gone", fixture.user.id).await.is_err());
+        // the address ranges are narrowed
+        let mut user = e::User::Entity::find_by_id(fixture.user.id)
+            .one(&fixture.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        user.allowed_ip_ranges = Set(serde_json::json!(["10.0.0.0/8"]));
+        user.update(&fixture.db).await.unwrap();
+        assert!(check("192.0.2.1", "t1cket", fixture.user.id).await.is_err());
+        assert_eq!(check("10.1.2.3", "t1cket", fixture.user.id).await, Ok(()));
+        // the ticket is deleted
+        e::Ticket::Entity::delete_many()
+            .exec(&fixture.db)
+            .await
+            .unwrap();
+        assert!(check("10.1.2.3", "t1cket", fixture.user.id).await.is_err());
     }
 
     #[tokio::test]

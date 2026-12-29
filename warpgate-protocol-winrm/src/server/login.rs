@@ -60,7 +60,8 @@ impl ConnectionState {
     /// A Basic login on a connection is looked up again (user, password, lockout, address)
     /// when it was last looked up more than [`REVALIDATE_EVERY`] ago, as a Kerberos login is:
     /// the password is sent with every request, but only the first one was checked.
-    /// A login by ticket is not a password and is left as it is.
+    /// A login by ticket is looked up again as a whole (it may have expired or been deleted, and
+    /// its user locked or kept out by the address ranges).
     pub(super) async fn revalidate_basic(
         &self,
         user_id: warpgate_common::UserId,
@@ -76,17 +77,41 @@ impl ConnectionState {
         if let Some(refused) = self.recheck_pause() {
             return Err(refused);
         }
-        let Some(Presented::Password {
-            username, password, ..
-        }) = http::HeaderValue::from_str(header.expose_secret())
+        let presented = http::HeaderValue::from_str(header.expose_secret())
             .ok()
             .as_ref()
             .and_then(auth::parse_basic)
-            .and_then(|decoded| auth::interpret(&decoded, path_target).ok())
-        else {
-            *validated = std::time::Instant::now();
-            return Ok(());
-        };
+            .and_then(|decoded| auth::interpret(&decoded, path_target).ok());
+        // What the stored header can be checked as, in order: a ticket (as a whole: it may be
+        // gone or expired, and its user locked or kept out by the address ranges since) and,
+        // when the ticket was only read from the password field, the password login it may
+        // have been instead.
+        let mut ticket = None;
+        let mut password_login = None;
+        match presented {
+            Some(Presented::Password {
+                username, password, ..
+            }) => password_login = Some((username, password)),
+            Some(Presented::Ticket {
+                secret, fallback, ..
+            }) => {
+                ticket = Some(secret);
+                if let Some(Presented::Password {
+                    username, password, ..
+                }) = fallback.map(|fallback| *fallback)
+                {
+                    password_login = Some((username, password));
+                }
+            }
+            _ => {
+                *validated = std::time::Instant::now();
+                return Ok(());
+            }
+        }
+        let username = password_login
+            .as_ref()
+            .map(|(username, _)| username.clone())
+            .unwrap_or_default();
         let services = &self.services;
         // The check takes its turn with the password checks of the address (the same gate as a
         // login) and has a time limit, so a busy connection cannot pile up work on the node. A
@@ -105,18 +130,45 @@ impl ConnectionState {
                 Refusal::TooManyConnections,
             ));
         };
-        let outcome = tokio::time::timeout(
-            RECHECK_TIMEOUT,
-            auth::check_basic_login(
-                &services.db,
-                &services.config_provider,
-                &services.login_protection,
-                self.remote_address.ip(),
-                user_id,
-                &username,
-                password,
-            ),
-        )
+        let outcome = tokio::time::timeout(RECHECK_TIMEOUT, async {
+            let mut result = Err(auth::RecheckFailure::Invalid(
+                "nothing to check again".to_owned(),
+            ));
+            if let Some(secret) = &ticket {
+                let policy = services.post_quantum_policy().await.map_err(|error| {
+                    warn!(%error, "Could not read the policy to check a ticket in use");
+                    auth::RecheckFailure::Unavailable(
+                        "the ticket could not be checked again".to_owned(),
+                    )
+                })?;
+                result = auth::check_ticket_login(
+                    &services.db,
+                    &services.login_protection,
+                    &policy,
+                    self.remote_address.ip(),
+                    user_id,
+                    secret,
+                )
+                .await;
+                if !matches!(result, Err(auth::RecheckFailure::Invalid(_)))
+                    || password_login.is_none()
+                {
+                    return result;
+                }
+            }
+            if let Some((_, password)) = password_login {
+                result = auth::check_basic_login(
+                    &services.db,
+                    &services.config_provider,
+                    &services.login_protection,
+                    self.remote_address.ip(),
+                    user_id,
+                    password,
+                )
+                .await;
+            }
+            result
+        })
         .await;
         drop(turn);
         let reason = match outcome {
@@ -343,6 +395,14 @@ impl ConnectionState {
         let (claimed_user, label) = match &presented {
             Presented::Password { username, .. } => (username.clone(), "password"),
             Presented::Kerberos { username, .. } => (username.clone(), "kerberos"),
+            // read from the password field: it may be a password login after all
+            Presented::Ticket {
+                fallback: Some(fallback),
+                ..
+            } => match fallback.as_ref() {
+                Presented::Password { username, .. } => (username.clone(), "password"),
+                _ => (String::new(), "ticket"),
+            },
             Presented::Ticket { .. } => (String::new(), "ticket"),
         };
         // Password checks of one address take turns (see `limits::AuthGate`)

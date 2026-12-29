@@ -16,7 +16,7 @@ A target that asks for the Windows password at connect time needs one extra step
 
 Kerberos and Negotiate have no user name to carry the target, because the ticket identifies the user, so they always select the target through the URL path. In PowerShell that is `-ApplicationName web-01/wsman` with `-ComputerName`, or `-ConnectionUri`. A request that names no target (`/wsman`) is answered with 403.
 
-With `user:target:password` forms the password may contain colons; the target name may not. A password that starts with `ticket-` is read as a ticket when the target comes from the URL path or from `user#target`, so use `user:target` for such an account.
+With `user:target:password` forms the password may contain colons; the target name may not. A password that starts with `ticket-` and goes on with a colon (`user:ticket-prod:pw`) is the target `ticket-prod` and the password `pw`. One that has no colon after the prefix (`user:ticket-abc` with the target in the path or in `user#target`) is tried as a ticket first and, when no ticket matches, as a password (the miss is then not counted as a failed ticket login). A ticket login is checked again like a password login: when the ticket has expired or been deleted, or its user is locked or outside the allowed address ranges, the connection is refused at its next request.
 
 Warpgate's answer to a failed target selection is deliberately the same in every case: 403 for an unknown target, a target that is not a WinRM target and a target you may not use. Windows prints `The WinRM client received an HTTP status code of 403 from the remote WS-Management service.` Ask your administrator, who can tell the cases apart in the audit log.
 
