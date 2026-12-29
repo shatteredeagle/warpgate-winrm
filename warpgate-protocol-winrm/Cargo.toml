@@ -52,9 +52,9 @@ rcgen.workspace = true
 sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "process", "time", "net", "io-util", "test-util"] }
-warpgate-db-migrations = { path = "../warpgate-db-migrations", default-features = false, features = ["sqlite"] }
 # the audit gate tests hold the audit queue full
 warpgate-core = { path = "../warpgate-core", default-features = false, features = ["test-hooks"] }
+warpgate-db-migrations = { path = "../warpgate-db-migrations", default-features = false, features = ["sqlite"] }
 # the integration tests use the in-memory shell state
 warpgate-protocol-winrm = { path = ".", features = ["test-support"] }
 warpgate-winrm-seal = { path = "../warpgate-winrm-seal", features = ["test-util"] }
