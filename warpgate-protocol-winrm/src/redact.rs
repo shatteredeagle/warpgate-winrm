@@ -22,8 +22,12 @@ pub const REDACTED: &str = "[redacted]";
 /// What is logged in place of the text when it is switched off.
 pub const TEXT_OFF: &str = "[command text not logged]";
 
+/// A single-quoted string: a quote inside it is doubled.
+const SINGLE_QUOTED: &str = r"'(?:[^']|'')*'?";
+/// A double-quoted string: a quote inside it is doubled (`"a""b"`) or follows a backtick.
+const DOUBLE_QUOTED: &str = r#""(?:""|[^"`]|`.)*"?"#;
 /// A quoted PowerShell/shell string (either quote, doubled quotes inside) or a bare word.
-const VALUE: &str = r#"'(?:[^']|'')*'?|"(?:[^"`]|`.)*"?|[^\s;,|&)(]+"#;
+const VALUE: &str = r#"'(?:[^']|'')*'?|"(?:""|[^"`]|`.)*"?|[^\s;,|&)(]+"#;
 
 struct Rule {
     regex: Regex,
@@ -52,12 +56,30 @@ fn prefixes_of(word: &str) -> String {
     pattern
 }
 
+/// A pattern for `word` cut to any length from `min` letters on (`pass(?:w(?:o(?:r(?:d)?)?)?)?`
+/// for `password` from 4): a shorter prefix is ambiguous between parameters, so PowerShell
+/// does not take it and neither does this.
+fn prefixes_from(word: &str, min: usize) -> String {
+    let head: String = word.chars().take(min).collect();
+    let mut pattern = head;
+    let mut closing = 0;
+    for c in word.chars().skip(min) {
+        pattern.push_str("(?:");
+        pattern.push(c);
+        closing += 1;
+    }
+    pattern.push_str(&")?".repeat(closing));
+    pattern
+}
+
 fn definitions() -> Vec<(String, String)> {
     let encoded = format!(
         "(?:{}|ec|{}|ea)",
         prefixes_of("encodedcommand"),
         prefixes_of("encodedarguments")
     );
+    let password = prefixes_from("password", 4);
+    let credential = prefixes_from("credential", 4);
     vec![
         // Bearer xxxxxxxx, Basic xxxxxxxx
         rule(
@@ -77,7 +99,7 @@ fn definitions() -> Vec<(String, String)> {
         // -Password 'x', -Pwd x, -Secret ..., -Token ..., -ApiKey ..., -AccessKey ...
         rule(
             &format!(
-                r"(?i)(-(?:password|passwd|pwd|passphrase|secret|clientsecret|token|apikey|accesskey|secretkey|privatekey|sas|sastoken|connectionstring)\b(?:\s*[:=]\s*|\s+))({VALUE})"
+                r"(?i)(-(?:{password}|passwd|pwd|passphrase|secret|clientsecret|token|apikey|accesskey|secretkey|privatekey|sas|sastoken|connectionstring)\b(?:\s*[:=]\s*|\s+))({VALUE})"
             ),
             &format!("${{1}}'{REDACTED}'"),
         ),
@@ -89,7 +111,7 @@ fn definitions() -> Vec<(String, String)> {
         ),
         // -Credential 'literal' (a variable such as $cred is not a secret)
         rule(
-            &format!(r#"(?i)(-credential\b(?:\s*[:=]\s*|\s+))('(?:[^']|'')*'?|"(?:[^"`]|`.)*"?)"#),
+            &format!(r"(?i)(-{credential}\b(?:\s*[:=]\s*|\s+))({SINGLE_QUOTED}|{DOUBLE_QUOTED})"),
             &format!("${{1}}'{REDACTED}'"),
         ),
         // name=value / name: value, where the name looks like a secret's:
@@ -99,6 +121,21 @@ fn definitions() -> Vec<(String, String)> {
                 r"(?i)(\b[a-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret|token|apikey|api_key|accesskey|access_key|secretkey|secret_key|privatekey|private_key|sastoken|authorization|credential)[a-z0-9_.-]*\s*(?:=|:)\s*)({VALUE})"
             ),
             &format!("${{1}}'{REDACTED}'"),
+        ),
+        // cmdkey /add:host /user:u /pass:secret
+        rule(
+            &format!(r"(?i)(\s/pass:)({VALUE})"),
+            &format!("${{1}}'{REDACTED}'"),
+        ),
+        // scheme://user:secret@host
+        rule(
+            r#"(?i)(\b[a-z][a-z0-9+.-]*://[^\s:/@'"]+:)([^\s@/'"]+)(@)"#,
+            &format!("${{1}}{REDACTED}${{3}}"),
+        ),
+        // curl -u user:secret, curl --user user:secret
+        rule(
+            r#"(?i)(\bcurl(?:\.exe)?(?:\s[^\n|;&]*?)?\s(?:-u|--user)(?:\s+|=)["']?[^\s:'"]+:)([^\s'"]+)"#,
+            &format!("${{1}}{REDACTED}"),
         ),
         // well-known token shapes: JWT, AWS access key id, GitHub, Slack
         rule(
@@ -200,6 +237,40 @@ mod tests {
         );
         gone("Get-X -ApiKey k_live_12345", "k_live_12345");
         gone("Get-X -Credential 'DOMAIN\\user'", "DOMAIN");
+    }
+
+    #[test]
+    fn a_doubled_quote_does_not_end_the_secret() {
+        gone(r#"Invoke-Foo -Password "ab""cd" -Name x"#, "cd");
+        gone(r#"$password = "p""w0rd" ; Do-It"#, "w0rd");
+        gone(r#"Get-X -Credential "a""bcd" -Verbose"#, "bcd");
+        gone(r#"Invoke-Foo -Password "ab`"cd" -Name x"#, "cd");
+        gone("Invoke-Foo -Password 'ab''cd' -Name x", "cd");
+        let out = redact(r#"Invoke-Foo -Password "ab""cd" -Name x"#);
+        assert!(out.ends_with("-Name x"), "{out}");
+    }
+
+    #[test]
+    fn abbreviated_parameter_names_and_other_credential_shapes_are_redacted() {
+        gone("Connect-Foo -Pass 'hunter22'", "hunter22");
+        gone("Connect-Foo -Passw hunter22", "hunter22");
+        gone("Connect-Foo -PassWord:hunter22", "hunter22");
+        gone("Get-X -Cred 'DOMAIN\\user'", "DOMAIN");
+        gone("cmdkey /add:h /user:u /pass:s3cret", "s3cret");
+        gone("curl -u bob:hunter22 https://h/x", "hunter22");
+        gone("curl.exe --user bob:hunter22 https://h/x", "hunter22");
+        gone("git clone https://bob:hunter22@h/x.git", "hunter22");
+        // names that are not that parameter are left alone
+        for text in [
+            "Get-Process -Pa x",
+            "Get-Process | Out-Host -PassThru",
+            "Invoke-X -Cre $c",
+            "ssh -u root host",
+            "Get-Item https://h/x:8080/y",
+            "cmdkey /list",
+        ] {
+            assert_eq!(redact(text), text, "changed: {text}");
+        }
     }
 
     #[test]
