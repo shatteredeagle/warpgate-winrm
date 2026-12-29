@@ -198,9 +198,15 @@ pub(super) fn utf8_request(body: Bytes) -> Result<Bytes, &'static str> {
     while let Some(at) = rest.find("<?xml") {
         let (before, from) = rest.split_at(at);
         out.push_str(before);
-        let declaration = from
-            .get(5..)
-            .is_some_and(|after| after.chars().next().is_some_and(char::is_whitespace));
+        // Only a declaration that opens a document is rewritten: at the start of the body, or
+        // after the closing tag of the document before it. One inside a CDATA section or a
+        // comment is data the client sent and is left as it is.
+        let before_end = out.trim_end();
+        let opens_document = before_end.is_empty() || before_end.ends_with("Envelope>");
+        let declaration = opens_document
+            && from
+                .get(5..)
+                .is_some_and(|after| after.chars().next().is_some_and(char::is_whitespace));
         match from.find("?>").filter(|_| declaration) {
             Some(end) => {
                 out.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
@@ -2130,6 +2136,10 @@ mod tests {
         // a processing instruction that only starts like a declaration is not one
         let converted = utf8_request(as_utf16("<?xml-stylesheet x?><a/>", true)).unwrap();
         assert_eq!(converted.as_ref(), b"<?xml-stylesheet x?><a/>");
+        // text that only looks like a declaration, in a CDATA section or a comment, is data
+        let inner = r#"<a><![CDATA[<?xml version="1.0" encoding="UTF-16"?>]]><!-- <?xml version="1.0"?> --></a>"#;
+        let converted = utf8_request(as_utf16(inner, true)).unwrap();
+        assert_eq!(converted.as_ref(), inner.as_bytes());
         // UTF-8 is not touched
         let body = fixture("identify_req.xml");
         assert_eq!(utf8_request(body.clone()).unwrap(), body);
