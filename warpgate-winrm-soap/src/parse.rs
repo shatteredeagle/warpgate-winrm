@@ -625,6 +625,20 @@ impl<'l> State<'l> {
                 limit: self.limits.max_depth,
             });
         }
+        // An element with more attributes than the cap is refused, never partly read: the
+        // attribute that was cut off could be the `Name` of the Selector that names the shell.
+        let mut attrs = e.attributes();
+        attrs.with_checks(false);
+        if attrs
+            .take(self.limits.max_attributes.saturating_add(1))
+            .count()
+            > self.limits.max_attributes
+        {
+            return Err(ParseError::TooManyItems {
+                what: "Attributes",
+                limit: self.limits.max_attributes,
+            });
+        }
         let kind = kind_of(self.stack.last().copied(), ns, e.local_name().as_ref());
         if kind == Kind::Envelope {
             self.saw_envelope = true;
@@ -1167,7 +1181,7 @@ fn push_bounded(buf: &mut String, s: &str, limit: usize, truncated: &mut bool) {
 }
 
 /// Reads one attribute (matching prefix-less names, or `xml:` for `xml:lang`). Returns the value
-/// and whether it was truncated. At most `max_attributes` attributes are inspected.
+/// and whether it was truncated. The start-tag handler has already refused an element with more than `max_attributes`.
 fn attr(
     e: &BytesStart<'_>,
     prefix: Option<&[u8]>,

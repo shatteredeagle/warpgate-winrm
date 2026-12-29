@@ -196,6 +196,37 @@ fn many_attributes_are_bounded() {
 }
 
 #[test]
+fn hidden_selector_name_behind_many_attributes_is_refused() {
+    for plain in [false, true] {
+        let mut attrs = String::new();
+        for i in 0..70 {
+            if plain {
+                let _ = write!(attrs, r#" x{i}="1""#);
+            } else {
+                let _ = write!(attrs, r#" xmlns:a{i}="urn:{i}""#);
+            }
+        }
+        let xml = format!(
+            r#"{ENV_OPEN}<s:Header><w:SelectorSet><w:Selector{attrs} Name="ShellId">11111111-1111-1111-1111-111111111111</w:Selector></w:SelectorSet></s:Header><s:Body/></s:Envelope>"#
+        );
+        assert!(parse_envelope(xml.as_bytes(), &Limits::default()).is_err());
+    }
+}
+
+#[test]
+fn attributes_at_the_cap_are_still_read() {
+    let mut attrs = String::new();
+    for i in 0..63 {
+        let _ = write!(attrs, r#" x{i}="1""#);
+    }
+    let xml = format!(
+        r#"{ENV_OPEN}<s:Header><w:SelectorSet><w:Selector{attrs} Name="ShellId">11111111-1111-1111-1111-111111111111</w:Selector></w:SelectorSet></s:Header><s:Body/></s:Envelope>"#
+    );
+    let env = parse_envelope(xml.as_bytes(), &Limits::default()).unwrap();
+    assert!(env.header.shell_id().is_some());
+}
+
+#[test]
 fn many_namespace_declarations_are_refused_quickly() {
     let mut decls = String::new();
     for i in 0..20_000 {
