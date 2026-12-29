@@ -1151,6 +1151,15 @@ async fn establish(
             return Err(error);
         }
     };
+    // Over TLS the Negotiate exchange is bound to the certificate the target presented. A
+    // certificate that cannot be read (or none) must not turn into an exchange without the
+    // binding, which a man in the middle could relay: the connection is refused.
+    if let Err(error) = require_channel_binding(endpoint.tls.is_some(), channel_bindings.as_deref())
+    {
+        warn!(%error, "Refusing to authenticate to the WinRM target without channel binding");
+        report(failed(&error));
+        return Err(error);
+    }
     let mut context = match NegotiateContext::new(source.settings()) {
         Ok(context) => context,
         Err(error) => {
@@ -1206,6 +1215,18 @@ async fn establish(
     // Over TLS the session needs no sealing; over plain HTTP it is mandatory
     let sealer = endpoint.tls.is_none().then_some(context);
     Ok((sender, sealer))
+}
+
+/// Over TLS the Negotiate login is bound to the certificate the target presented, and a binding
+/// that could not be made (no certificate, or one that cannot be read) is an error, not a login
+/// without binding. Plain HTTP has no certificate and seals instead.
+fn require_channel_binding(tls: bool, bindings: Option<&[u8]>) -> Result<(), WinRmClientError> {
+    if tls && bindings.is_none() {
+        return Err(WinRmClientError::Negotiate(
+            "the target's TLS certificate could not be read to bind the login to it".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The Negotiate HTTP handshake: empty POSTs that carry the tokens, until the
@@ -1350,6 +1371,21 @@ async fn open_connection(
         }
     });
     Ok((sender, channel_bindings))
+}
+
+#[cfg(test)]
+mod channel_binding_tests {
+    use super::*;
+
+    #[test]
+    fn a_tls_login_without_a_channel_binding_is_refused() {
+        assert!(require_channel_binding(true, None).is_err());
+        assert!(require_channel_binding(true, Some(b"x")).is_ok());
+        // plain HTTP has no certificate to bind to
+        assert!(require_channel_binding(false, None).is_ok());
+        // a leaf that cannot be read gives no binding
+        assert!(negotiate::tls_server_end_point_bindings(b"not a certificate").is_none());
+    }
 }
 
 #[cfg(test)]
