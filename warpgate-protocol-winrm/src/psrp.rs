@@ -129,7 +129,9 @@ pub enum Finding {
         command_length: Option<usize>,
         command_sha256: Option<String>,
         payload_length: u64,
-        payload_sha256: String,
+        /// Hash of the whole message data, original script included: logged only under
+        /// `Full`, since a hash of what was redacted would let a reader test candidates
+        payload_sha256: Option<String>,
         script: bool,
     },
     State {
@@ -605,7 +607,10 @@ impl PsrpShells {
                                 command_length: identified.then(|| shown.chars().count()),
                                 command_sha256: identified.then(|| sha256_hex(shown.as_bytes())),
                                 payload_length: m.message.payload_len,
-                                payload_sha256: hex(&m.message.payload_sha256),
+                                // the hash of the message holds the original script: it is
+                                // logged only where the text itself is
+                                payload_sha256: matches!(policy, WinRmCommandText::Full)
+                                    .then(|| hex(&m.message.payload_sha256)),
                                 script: request.statements.iter().flatten().any(|c| c.is_script),
                             });
                         }

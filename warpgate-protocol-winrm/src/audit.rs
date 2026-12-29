@@ -828,7 +828,7 @@ impl ExchangeObserver {
                         message_id: source.message_id.clone(),
                         continuation: source.continuation,
                         payload_length: Some(payload_length),
-                        payload_sha256: Some(payload_sha256),
+                        payload_sha256,
                         script: Some(script),
                     }
                 }
@@ -2090,7 +2090,7 @@ mod tests {
                 command_id: Some(_),
                 command_length: Some(command_length),
                 command_sha256: Some(command_sha256),
-                payload_sha256: Some(_),
+                payload_sha256: None,
                 script: Some(_),
                 continuation: false,
                 ..
@@ -2112,6 +2112,40 @@ mod tests {
             !o.take_terminal().is_empty(),
             "the shell gets a terminal recording"
         );
+    }
+
+    #[test]
+    fn the_payload_hash_is_logged_only_where_the_text_is() {
+        for (policy, logged) in [
+            (WinRmCommandText::Full, true),
+            (WinRmCommandText::Redacted, false),
+            (WinRmCommandText::Off, false),
+        ] {
+            let (mut o, ev) = observer();
+            o.inner = std::mem::replace(
+                &mut o.inner,
+                ExchangeObserver::new(context(
+                    UserId(Uuid::new_v4()),
+                    TargetId(Uuid::new_v4()),
+                    "alice",
+                )),
+            )
+            .with_command_text(policy);
+            let _ = request(&mut o, &fixture("psrp_command_req.xml"));
+            let events = take(&ev);
+            let hashes: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    WinRmAuditEvent::CommandStarted {
+                        kind: "powershell",
+                        payload_sha256,
+                        ..
+                    } => Some(payload_sha256.is_some()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(hashes, vec![logged], "{policy:?}");
+        }
     }
 
     #[test]
@@ -2353,7 +2387,7 @@ mod tests {
                 body_sha256,
                 message_id,
                 continuation: true,
-                payload_sha256: Some(_),
+                payload_sha256: None,
                 script: Some(_),
                 ..
             },

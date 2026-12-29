@@ -275,7 +275,8 @@ pub enum WinRmAuditEvent {
         /// PowerShell remoting only: bytes of the PSRP message data (CLIXML)
         /// the command came from.
         payload_length: Option<u64>,
-        /// PowerShell remoting only: SHA-256 of that message data.
+        /// PowerShell remoting only: SHA-256 of that message data, which holds the original
+        /// script. Logged only when the command text is logged in full.
         payload_sha256: Option<String>,
         /// PowerShell remoting only: the pipeline runs a script block or
         /// script text.
