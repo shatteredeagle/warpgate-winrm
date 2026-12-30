@@ -68,7 +68,8 @@ pub(super) fn verdict_of(outcome: Option<Result<(), auth::RecheckFailure>>) -> R
     match outcome {
         Some(Ok(())) => Recheck::Valid,
         Some(Err(auth::RecheckFailure::Invalid(reason))) => Recheck::Revoked(reason),
-        Some(Err(auth::RecheckFailure::Unavailable(_))) | None => Recheck::Unavailable,
+        Some(Err(auth::RecheckFailure::Unavailable(_) | auth::RecheckFailure::Locked(_)))
+        | None => Recheck::Unavailable,
     }
 }
 
@@ -703,6 +704,11 @@ mod tests {
         // a database that does not answer, or a check that took too long, is an unknown state
         assert_eq!(
             verdict_of(Some(Err(auth::RecheckFailure::Unavailable("db".into())))),
+            Recheck::Unavailable
+        );
+        // an automatic lock refuses the request for now and ends nothing
+        assert_eq!(
+            verdict_of(Some(Err(auth::RecheckFailure::Locked("locked".into())))),
             Recheck::Unavailable
         );
         assert_eq!(verdict_of(None), Recheck::Unavailable);

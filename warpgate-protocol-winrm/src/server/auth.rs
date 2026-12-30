@@ -682,6 +682,41 @@ pub enum RecheckFailure {
     Invalid(String),
     /// The check could not be made; the login may well still hold
     Unavailable(String),
+    /// Login protection holds the account (or the client address) for now. The request is
+    /// refused, but the session does not end: an automatic lock after failed attempts is
+    /// something anyone can cause by guessing at the account name, so it must not be able to
+    /// cut running sessions.
+    Locked(String),
+}
+
+/// The part of a re-check that asks whether the account may log in now: an automatic lock
+/// only holds the request back ([`RecheckFailure::Locked`]); the address ranges of the
+/// account refuse for good ([`RecheckFailure::Invalid`]).
+pub async fn vet_for_recheck(
+    login_protection: &warpgate_core::login_protection::LoginProtectionService,
+    user: &warpgate_common::User,
+    remote_ip: IpAddr,
+) -> Result<(), RecheckFailure> {
+    match login_protection.check_user_locked(&user.username).await {
+        Ok(Some(_)) => {
+            return Err(RecheckFailure::Locked(
+                "the account is locked by login protection".to_owned(),
+            ));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            warn!(%error, "Could not vet the user of a login again");
+            return Err(RecheckFailure::Unavailable(
+                "the user could not be vetted again".to_owned(),
+            ));
+        }
+    }
+    warpgate_core::check_ip_allowed(
+        user.allowed_ip_ranges.as_ref(),
+        Some(remote_ip),
+        &user.username,
+    )
+    .map_err(|_| RecheckFailure::Invalid("the user is not allowed from this address".to_owned()))
 }
 
 /// Whether a Basic login that is already in use is still valid: the user exists, the presented
@@ -745,18 +780,7 @@ where
             "the password no longer matches".to_owned(),
         ));
     }
-    match warpgate_core::vet_credential_bearer(login_protection, &user, Some(remote_ip)).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(RecheckFailure::Invalid(
-            "the user is locked or not allowed from this address".to_owned(),
-        )),
-        Err(error) => {
-            warn!(%error, "Could not vet the user of a login again");
-            Err(RecheckFailure::Unavailable(
-                "the user could not be vetted again".to_owned(),
-            ))
-        }
-    }
+    vet_for_recheck(login_protection, &user, remote_ip).await
 }
 
 /// Whether a login by ticket that is already in use still holds: the ticket exists, has not
@@ -781,10 +805,44 @@ pub async fn check_ticket_login(
     .await
     {
         Ok(Some(ticket)) if ticket.user_info().id == user_id => Ok(()),
-        Ok(_) => Err(RecheckFailure::Invalid(
-            "the ticket is no longer valid".to_owned(),
-        )),
-        Err(WarpgateError::LoginRefused(cause)) => Err(RecheckFailure::Invalid(
+        Ok(_) => {
+            // a locked account is answered like a bad ticket: tell the two apart here, so that
+            // an automatic lock does not read as a ticket that has gone
+            use sea_orm::EntityTrait as _;
+            let name = match warpgate_db_entities::User::Entity::find_by_id(user_id)
+                .one(db)
+                .await
+            {
+                Ok(Some(user)) => user.username,
+                Ok(None) => {
+                    return Err(RecheckFailure::Invalid(
+                        "the ticket is no longer valid".to_owned(),
+                    ));
+                }
+                Err(error) => {
+                    warn!(%error, "Could not look the user of a ticket in use up again");
+                    return Err(RecheckFailure::Unavailable(
+                        "the ticket could not be checked again".to_owned(),
+                    ));
+                }
+            };
+            match login_protection.check_user_locked(&name).await {
+                Ok(Some(_)) => Err(RecheckFailure::Locked(
+                    "the account is locked by login protection".to_owned(),
+                )),
+                Ok(None) => Err(RecheckFailure::Invalid(
+                    "the ticket is no longer valid".to_owned(),
+                )),
+                Err(error) => {
+                    warn!(%error, "Could not check the lock of the user of a ticket again");
+                    Err(RecheckFailure::Unavailable(
+                        "the ticket could not be checked again".to_owned(),
+                    ))
+                }
+            }
+        }
+        // login protection holding the account or the address is a pause, not an ending
+        Err(WarpgateError::LoginRefused(cause)) => Err(RecheckFailure::Locked(
             login_refused_reason(cause).to_owned(),
         )),
         Err(error) => {
@@ -1425,8 +1483,15 @@ mod join_tests {
             .unwrap()
             .is_some();
         assert!(locked, "fifty failed attempts lock the account");
-        invalid(recheck(&fixture, "pw", "192.0.2.1").await);
-        invalid(ticket_check("192.0.2.1").await);
+        // an automatic lock holds the request back, it does not revoke the login
+        assert!(matches!(
+            recheck(&fixture, "pw", "192.0.2.1").await,
+            Err(RecheckFailure::Locked(_))
+        ));
+        assert!(matches!(
+            ticket_check("192.0.2.1").await,
+            Err(RecheckFailure::Locked(_))
+        ));
         fixture.login_protection.unlock_user("alice").await.unwrap();
 
         // the password is changed

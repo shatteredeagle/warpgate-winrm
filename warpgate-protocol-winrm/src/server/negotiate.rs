@@ -186,7 +186,7 @@ impl ConnectionState {
             .await
         {
             Ok(()) => {}
-            Err(RecheckFailure::Unavailable(reason)) => {
+            Err(RecheckFailure::Unavailable(reason) | RecheckFailure::Locked(reason)) => {
                 warn!(%reason, "A further Kerberos login on a connection could not be checked");
                 return Err(super::login::unavailable_retry());
             }
@@ -386,24 +386,8 @@ impl ConnectionState {
         // account the credential is bound to
         kerberos::check_relogin_pac(credential.bound_sid.as_deref(), pac, require_pac)
             .map_err(RecheckFailure::Invalid)?;
-        match warpgate_core::vet_credential_bearer(
-            &services.login_protection,
-            &user,
-            Some(self.remote_address.ip()),
-        )
-        .await
-        {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(RecheckFailure::Invalid(
-                "the user is locked or not allowed from this address".to_owned(),
-            )),
-            Err(error) => {
-                warn!(%error, "Could not vet the user of a login again");
-                Err(RecheckFailure::Unavailable(
-                    "the user could not be vetted again".to_owned(),
-                ))
-            }
-        }
+        super::auth::vet_for_recheck(&services.login_protection, &user, self.remote_address.ip())
+            .await
     }
 
     /// One `Authorization: Negotiate|Kerberos` request of a login. Returns the
