@@ -157,6 +157,8 @@ jobs:
         run: cargo test --workspace --all-features --locked
 
   db-tests:
+    # A hung test must fail the job, not hold the runner until the six hour default.
+    timeout-minutes: 25
     # The migrations and the core on PostgreSQL and MySQL. Each test makes a database of its own and
     # several run at once, so the servers get a max_connections well above the default. Started with
     # `docker run` because a service container cannot take server flags.

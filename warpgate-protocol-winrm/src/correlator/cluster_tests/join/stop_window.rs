@@ -111,14 +111,28 @@ async fn a_stop_while_an_approval_is_pending_leaves_no_claim() {
         let a = test_node(&engine, Duration::from_hours(12));
         let login = login();
         let approval = Arc::new(Notify::new());
+        let login_done = std::sync::atomic::AtomicBool::new(false);
         let stopper = async {
-            // the opener has its entry and its claim and waits for the approval
+            // the opener has its entry and its claim and waits for the approval; a login that
+            // is over without that stage ever showing must not leave this waiting for good
             while claimant(&engine.db, &login.key).await.is_none() {
+                if login_done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
             RequestCorrelator::stop(&a.correlator).await
         };
-        let (result, stopped) = tokio::join!(login_on(&a, &login, Some(approval)), stopper);
+        let opener = async {
+            let result = login_on(&a, &login, Some(approval)).await;
+            login_done.store(true, std::sync::atomic::Ordering::Relaxed);
+            result
+        };
+        let (result, stopped) = tokio::time::timeout(Duration::from_secs(120), async {
+            tokio::join!(opener, stopper)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name}: the login and the stop did not finish"));
         assert!(result.is_err(), "{name}");
         assert!(stopped.held.is_empty(), "{name}: nothing was admitted");
         assert_eq!(claimant(&engine.db, &login.key).await, None, "{name}");
@@ -158,8 +172,10 @@ async fn a_login_racing_with_the_stop_never_leaves_a_claim_behind() {
             let (stage, jitter) = (below(4), below(6));
             let a = test_node(&engine, Duration::from_hours(12));
             let login = login();
+            let login_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stopper =
                 {
+                    let login_done = login_done.clone();
                     let (correlator, db, key) =
                         (a.correlator.clone(), engine.db.clone(), login.key.clone());
                     async move {
@@ -178,7 +194,8 @@ async fn a_login_racing_with_the_stop_never_leaves_a_claim_behind() {
                                         },
                                     ),
                                 };
-                            if reached {
+                            // a login that is over before the stage showed has nothing left to meet
+                            if reached || login_done.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
                             }
                             tokio::task::yield_now().await;
@@ -189,8 +206,17 @@ async fn a_login_racing_with_the_stop_never_leaves_a_claim_behind() {
                         RequestCorrelator::stop(&correlator).await
                     }
                 };
-            let (result, stopped) = tokio::join!(login_on(&a, &login, None), stopper);
             let order = format!("{name} round {round} stage {stage} jitter {jitter}");
+            let opener = async {
+                let result = login_on(&a, &login, None).await;
+                login_done.store(true, std::sync::atomic::Ordering::Relaxed);
+                result
+            };
+            let (result, stopped) = tokio::time::timeout(Duration::from_secs(120), async {
+                tokio::join!(opener, stopper)
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{order}: the login and the stop did not finish"));
             match result {
                 Err(error) => {
                     // a claim that meets the end of the stop in the database may fail with it
